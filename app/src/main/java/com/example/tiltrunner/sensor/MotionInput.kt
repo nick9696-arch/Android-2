@@ -172,9 +172,11 @@ class MotionInput(context: Context) : SensorEventListener, GameControls {
         val cf = (gx * fwdX + gy * fwdY + gz * fwdZ) / norm
         val cu = (gx * upX + gy * upY + gz * upZ) / norm
         roll = -atan2(cr, cu)
-        pitch = atan2(cf, cu)
+        // Vorneigung unabhängig von der Seitenneigung messen: Beim kräftigen Lenken (Kippbahn, Kurven) würde sonst
+        // auch der Vorwärtswinkel wachsen und ungewollt Gas geben.
+        pitch = atan2(cf, sqrt(cu * cu + cr * cr))
         // Aufrechter gehalten als bisher: die Grundlinie zieht schnell mit. Weiter nach vorn gekippt: bleibt die Neigung
-        // lange als Gas erhalten und verfällt nur ganz langsam.
+        // eine Weile als Gas erhalten und verfällt dann langsam, damit sich keine Dauer-Vollgas-Haltung einschleicht.
         pitchBase += (pitch - pitchBase) * (if (pitch < pitchBase) BASE_FOLLOW_DOWN else BASE_FOLLOW_UP)
     }
 
@@ -199,12 +201,12 @@ class MotionInput(context: Context) : SensorEventListener, GameControls {
     private companion object {
         const val SMOOTH = 0.3f
         const val BASE_FOLLOW_DOWN = 0.06f // pro Sensorwert, ca. 0,3 s bis zur neuen Haltung
-        const val BASE_FOLLOW_UP = 0.0003f // ca. eine Minute
+        const val BASE_FOLLOW_UP = 0.0012f // ca. 15 Sekunden
         const val FALLBACK_LOWPASS = 0.9f
         const val JUMP_COOLDOWN_NS = 350_000_000L
         val DEADZONE = Math.toRadians(2.0).toFloat()
         val STEER_FULL = Math.toRadians(18.0).toFloat()
-        val THROTTLE_DEADZONE = Math.toRadians(1.0).toFloat()
-        val THROTTLE_FULL = Math.toRadians(7.0).toFloat()
+        val THROTTLE_DEADZONE = Math.toRadians(2.0).toFloat()
+        val THROTTLE_FULL = Math.toRadians(9.0).toFloat()
     }
 }

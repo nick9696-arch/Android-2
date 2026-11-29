@@ -26,6 +26,9 @@ class ChiptuneMusic {
     /** 0..1, wird vom Spiel passend zum Tempo gesetzt. */
     @Volatile var intensity = 0f
 
+    /** 0..1: wie weit man in diesem Lauf schon gekommen ist. Mit der Strecke kommen neue Stimmen dazu. */
+    @Volatile var progress = 0f
+
     /** 0..1 während des Countdowns. */
     @Volatile var countdownProgress = 0f
 
@@ -60,6 +63,11 @@ class ChiptuneMusic {
 
     fun playDeath() {
         requests.add(floatArrayOf(KIND_DEATH, 1f))
+    }
+
+    /** Neues Leben: kurze, helle Fanfare. */
+    fun playLife() {
+        requests.add(floatArrayOf(KIND_LIFE, 1f))
     }
 
     fun playGo() {
@@ -152,7 +160,11 @@ class ChiptuneMusic {
                 targetVolume = 0.16f + 0.24f * p
                 targetTempo = 0.80f + 0.20f * p
             }
-            MusicMood.PLAYING -> { targetVolume = 0.42f; targetTempo = 1.0f }
+            // Im Lauf wird es mit der Strecke und dem Tempo schneller
+            MusicMood.PLAYING -> {
+                targetVolume = 0.42f
+                targetTempo = 1.0f + 0.10f * progress.coerceIn(0f, 1f) + 0.06f * intensity.coerceIn(0f, 1f)
+            }
             MusicMood.GAME_OVER -> { targetVolume = 0.09f; targetTempo = 0.50f }
         }
     }
@@ -184,22 +196,43 @@ class ChiptuneMusic {
         val stepIdx = pos.toLong()
         val step = (stepIdx % 64).toInt()
         val t = (pos - stepIdx).toFloat() * STEP_SECONDS // Zeit seit Beginn der 16tel-Note
-        val pitch = sqrt(tempo) // langsamer = tiefer, wie ein auslaufendes Band
+        val pitch = sqrt(tempo.coerceAtMost(1f)) // langsamer = tiefer, wie ein auslaufendes Band (schneller bleibt gleich hoch)
         val bar = step / 16
         val s16 = step % 16
         val inten = intensity
+        val prog = progress
+        // Stufen mit der Strecke: 1 = Melodie, 2 = dichteres Schlagzeug, 3 = treibender Bass
+        val stage = when {
+            mood != MusicMood.PLAYING && mood != MusicMood.GAME_OVER -> 0
+            prog >= 0.75f -> 3
+            prog >= 0.45f -> 2
+            prog >= 0.15f -> 1
+            else -> 0
+        }
         val attack = (t * 400f).coerceAtMost(1f) // kurzes Einblenden gegen Knackser
 
         var music = 0f
 
         // Bass: Achtel, in jedem zweiten Takt-Halbteil mit Oktavsprung
-        if (s16 % 2 == 0) {
+        if (s16 % 2 == 0 || stage >= 3) {
             val octave = if (s16 % 8 == 6) 2f else 1f
-            music += triangle(ROOTS[bar] * octave * pitch * t) * exp(-t * 5f) * attack * 0.30f
+            music += triangle(ROOTS[bar] * octave * pitch * t) * exp(-t * 5f) * attack * (if (s16 % 2 == 0) 0.30f else 0.18f)
+        }
+
+        // Melodie ab Stufe 1: Töne klingen bis zur nächsten Note nach
+        if (stage >= 1) {
+            var k = 0
+            while (k < 4 && MELODY[(step - k + 64) % 64] == 0f) k++
+            if (k < 4) {
+                val tn = t + k * STEP_SECONDS
+                val f = MELODY[(step - k + 64) % 64] * pitch
+                val a2 = ((tn) * 400f).coerceAtMost(1f)
+                music += (pulse(f * tn, 0.5f) * 0.6f + triangle(f * tn) * 0.4f) * exp(-tn * 3.5f) * a2 * 0.075f
+            }
         }
 
         // Arpeggio über den Akkord, bei hohem Tempo eine Oktave höher in jeder zweiten Takthälfte
-        val high = if (inten > 0.5f && (s16 / 8) % 2 == 1) 2f else 1f
+        val high = if ((inten > 0.5f || stage >= 3) && (s16 / 8) % 2 == 1) 2f else 1f
         val noteFreq = CHORDS[bar][ARP[s16 % 8]] * high * pitch
         music += pulse(noteFreq * t, 0.25f) * exp(-t * 11f) * attack * (0.045f + 0.03f * inten)
 
@@ -208,10 +241,10 @@ class ChiptuneMusic {
             val phase = 2f * PI.toFloat() * (45f * t + 90f * (1f - exp(-40f * t)) / 40f)
             music += sin(phase) * exp(-t * 16f) * 0.30f
         }
-        if (s16 == 4 || s16 == 12) {
+        if (s16 == 4 || s16 == 12 || (stage >= 2 && s16 == 14)) {
             music += (noise * exp(-t * 28f) * 0.5f + sin(2f * PI.toFloat() * 185f * t) * exp(-t * 35f) * 0.4f) * 0.14f
         }
-        if (s16 % 2 == 1 || inten > 0.5f) {
+        if (s16 % 2 == 1 || inten > 0.3f || stage >= 2) {
             music += noise * exp(-t * 90f) * (if (s16 % 2 == 1) 0.04f else 0.02f)
         }
 
@@ -284,6 +317,12 @@ class ChiptuneMusic {
                     val cycles = 200f * age + 700f * age * age
                     out += pulse(cycles, 0.3f) * 0.14f * (1f - age / 0.7f) * attack
                 }
+                KIND_LIFE.toInt() -> {
+                    if (age > 0.6f) { voiceKind[i] = 0; continue }
+                    val idx = (age / 0.08f).toInt().coerceAtMost(LIFE_NOTES.size - 1)
+                    val f = LIFE_NOTES[idx]
+                    out += (pulse(f * age, 0.5f) * 0.14f + triangle(f * 2f * age) * 0.06f) * exp(-(age - idx * 0.08f) * 6f) * attack
+                }
                 else -> voiceKind[i] = 0
             }
         }
@@ -305,6 +344,10 @@ class ChiptuneMusic {
         const val KIND_SHIELD = 5f
         const val KIND_BOOST = 6f
         const val KIND_LAUNCH = 7f
+        const val KIND_LIFE = 8f
+
+        // A5, C#6, E6, A6, E6, A6
+        val LIFE_NOTES = floatArrayOf(880f, 1108.73f, 1318.5f, 1760f, 1318.5f, 1760f)
 
         // C6, E6, G6, C7, E7
         val POWER_NOTES = floatArrayOf(1046.5f, 1318.5f, 1568f, 2093f, 2637f)
@@ -318,6 +361,14 @@ class ChiptuneMusic {
             floatArrayOf(174.61f, 220f, 261.63f, 349.23f),
             floatArrayOf(261.63f, 329.63f, 392f, 523.25f),
             floatArrayOf(196f, 246.94f, 293.66f, 392f),
+        )
+
+        // Melodie über die vier Takte (A-Moll), 0 = Pause
+        val MELODY = floatArrayOf(
+            659.25f, 0f, 0f, 0f, 523.25f, 0f, 587.33f, 0f, 659.25f, 0f, 0f, 0f, 783.99f, 0f, 659.25f, 0f,
+            698.46f, 0f, 0f, 0f, 659.25f, 0f, 523.25f, 0f, 440f, 0f, 0f, 0f, 523.25f, 0f, 0f, 0f,
+            783.99f, 0f, 0f, 0f, 659.25f, 0f, 783.99f, 0f, 1046.5f, 0f, 0f, 0f, 987.77f, 0f, 783.99f, 0f,
+            587.33f, 0f, 0f, 0f, 493.88f, 0f, 587.33f, 0f, 783.99f, 0f, 0f, 0f, 698.46f, 0f, 587.33f, 0f,
         )
 
         // Reihenfolge der Akkordtöne im Arpeggio

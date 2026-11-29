@@ -72,6 +72,7 @@ class GameWorld(random: Random = Random.Default) {
     var lastPower: PowerKind? = null; private set
     var shieldBreaks = 0; private set
     var boostsTaken = 0; private set
+    var livesFound = 0; private set
     var launches = 0; private set
     var smashes = 0; private set
 
@@ -125,7 +126,6 @@ class GameWorld(random: Random = Random.Default) {
                 boostsTaken++
             }
         }
-        updateCrumble()
         // Schneller fahren bringt mehr Punkte
         points += speed * speed * d / 40f
         rollAngle += speed * d / BALL_RADIUS
@@ -229,7 +229,7 @@ class GameWorld(random: Random = Random.Default) {
 
         updateSupportBelow()
         checkObstacles(prevS)
-        collectCoins(d)
+        collectCoins(d, s - prevS)
         collectPowerUps()
 
         // Ganz ins Leere gefallen: unter alle Bahnen
@@ -246,18 +246,6 @@ class GameWorld(random: Random = Random.Default) {
         if (level > prevY + STEP || level < y) return best
         if (!fallFrom.isNaN() && level > fallFrom - FALL_CATCH_DEPTH) return best
         return if (best.isNaN() || level > best) level else best
-    }
-
-    /** Bröckelnde Bahn: beginnt wegzubrechen, sobald man sie betritt, und läuft einem dann hinterher. */
-    private fun updateCrumble() {
-        for (z in track.zones) {
-            if (z.kind != ZoneKind.CRUMBLE) continue
-            if (!z.triggered && s >= z.s0) {
-                z.triggered = true
-                z.triggerTime = time
-            }
-            if (z.triggered) z.front = z.s0 - Track.CRUMBLE_LAG + Track.CRUMBLE_SPEED * (time - z.triggerTime)
-        }
     }
 
     /**
@@ -315,6 +303,7 @@ class GameWorld(random: Random = Random.Default) {
             PowerKind.SHIELD -> hasShield = true
             PowerKind.TURBO -> turboTime = TURBO_TIME
             PowerKind.DOUBLE -> doubleTime = DOUBLE_TIME
+            PowerKind.LIFE -> livesFound++
         }
         lastPower = kind
         powerUpsCollected++
@@ -375,7 +364,7 @@ class GameWorld(random: Random = Random.Default) {
         }
     }
 
-    private fun collectCoins(d: Float) {
+    private fun collectCoins(d: Float, step: Float) {
         for (c in track.coins) {
             if (c.taken) continue
             val surface = when (c.layer) {
@@ -390,7 +379,9 @@ class GameWorld(random: Random = Random.Default) {
                 c.attracted = true
             }
             if (c.attracted) {
-                // relativ zur Kugel heranziehen, sonst bleiben Coins bei hohem Tempo hinter ihr zurück
+                // Mit der Kugel mitbewegen und dabei heranziehen. Sonst bleibt der Coin bei hohem Tempo
+                // ein Stück hinter der Kugel hängen und wird nie eingesammelt.
+                c.s += step
                 val keep = 1f - min(1f, d * MAGNET_PULL)
                 c.s = s + (c.s - s) * keep
                 c.u = u + (c.u - u) * keep

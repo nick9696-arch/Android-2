@@ -61,7 +61,7 @@ class SideLane(val s0: Float, val s1: Float, val side: Int)
 enum class ObstacleKind { BLOCK, SLIDER, BAR, PENDULUM }
 
 /** Bonus zum Einsammeln: Magnet, Schild, Turbo, doppelte Coins. */
-enum class PowerKind { MAGNET, SHIELD, TURBO, DOUBLE }
+enum class PowerKind { MAGNET, SHIELD, TURBO, DOUBLE, LIFE }
 
 class PowerUp(val s: Float, val u: Float, val kind: PowerKind) {
     var taken = false
@@ -70,18 +70,15 @@ class PowerUp(val s: Float, val u: Float, val kind: PowerKind) {
 /**
  * Besondere Streckenabschnitte.
  * TUNNEL: leuchtende Röhre, man kann an der Wand hochfahren, die Schwerkraft zieht zurück zur Mitte.
- * CRUMBLE: bröckelnde Bahn, die hinter einem wegbricht; wer zu langsam ist, fällt mit.
  * TILT: Kippbahn, die hin und her schaukelt und die Kugel zur Seite zieht.
  * RAMP: Sprungschanze, die die Kugel über die folgende Lücke schleudert.
  * BOOST: Beschleunigungsstreifen.
  */
-enum class ZoneKind { TUNNEL, CRUMBLE, TILT, RAMP, BOOST }
+enum class ZoneKind { TUNNEL, TILT, RAMP, BOOST }
 
 class Zone(val kind: ZoneKind, val s0: Float, val s1: Float, val phase: Float = 0f) {
-    /** Bröckelnde Bahn: bis zu dieser Stelle ist sie schon weggebrochen. */
-    var front = Float.NEGATIVE_INFINITY
+    /** Beschleunigungsstreifen: schon benutzt. */
     var triggered = false
-    var triggerTime = 0f
 }
 
 /**
@@ -317,10 +314,9 @@ class Track(private val random: Random) {
         if (pieceCount < 3) return null
         val r = random.nextFloat()
         return when {
-            r < 0.11f -> ZoneKind.TUNNEL
-            r < 0.22f -> ZoneKind.CRUMBLE
-            r < 0.42f -> ZoneKind.TILT
-            r < 0.62f -> ZoneKind.RAMP
+            r < 0.14f -> ZoneKind.TUNNEL
+            r < 0.38f -> ZoneKind.TILT
+            r < 0.60f -> ZoneKind.RAMP
             else -> null
         }
     }
@@ -336,16 +332,6 @@ class Track(private val random: Random) {
                 while (cs < s1 - 6f) {
                     coins += Coin(cs, 3.0f * sin((cs - s0) * 0.08f), 0, 0.45f)
                     cs += 2.2f
-                }
-            }
-            ZoneKind.CRUMBLE -> {
-                // Bei Grundtempo holt einen das Wegbrechen nach etwa 80 m ein: nur wer Gas gibt, kommt durch
-                val s1 = s0 + 100f
-                zones += Zone(ZoneKind.CRUMBLE, s0, s1)
-                var cs = s0 + 6f
-                while (cs < s1 - 4f) {
-                    coins += Coin(cs, 0f, 0, 0.45f)
-                    cs += 3f
                 }
             }
             ZoneKind.TILT -> {
@@ -386,7 +372,10 @@ class Track(private val random: Random) {
                 val clear = gaps.none { sP > it.s0 - 8f && sP < it.s1 + 8f } &&
                     obstacles.none { abs(it.s - sP) < 10f } && coins.none { abs(it.s - sP) < 1.5f }
                 if (clear) {
-                    powerUps += PowerUp(sP, uP, PowerKind.values()[random.nextInt(PowerKind.values().size)])
+                    // Leben gibt es nur selten, die anderen Boni gleich oft
+                    val kind = if (random.nextFloat() < LIFE_SHARE) PowerKind.LIFE else
+                        arrayOf(PowerKind.MAGNET, PowerKind.SHIELD, PowerKind.TURBO, PowerKind.DOUBLE)[random.nextInt(4)]
+                    powerUps += PowerUp(sP, uP, kind)
                     break
                 }
             }
@@ -530,8 +519,6 @@ class Track(private val random: Random) {
         // In der Röhre trägt auch die Wand
         if (zoneAt(s, ZoneKind.TUNNEL) != null) return abs(u) <= TUNNEL_LIMIT
         if (u < uMinAt(s) || u > uMaxAt(s)) return false
-        val crumble = zoneAt(s, ZoneKind.CRUMBLE)
-        if (crumble != null && s < crumble.front) return false
         for (g in gaps) {
             if (s >= g.s0 && s <= g.s1 && u >= g.u0 && u <= g.u1) return false
         }
@@ -885,7 +872,11 @@ class Track(private val random: Random) {
                 // und die Umrandung wird ein U
                 0 -> gaps += Gap(a, b, -FULL_GAP_HALF_WIDTH, -h + w + random.nextFloat() * 0.3f)
                 1 -> gaps += Gap(a, b, h - w - random.nextFloat() * 0.3f, FULL_GAP_HALF_WIDTH)
-                else -> gaps += Gap(a, b, -w / 2f, w / 2f) // in der Mitte: beide Seiten sind frei
+                else -> {
+                    // in der Mitte: beide Seiten sind frei, mit gut 1,1 m Platz links und rechts
+                    val wm = 0.8f + random.nextFloat() * 0.3f
+                    gaps += Gap(a, b, -wm / 2f, wm / 2f)
+                }
             }
         }
     }
@@ -911,9 +902,8 @@ class Track(private val random: Random) {
         const val RAMP_GRAVITY = 16f
         const val TILT_SLOPE = 0.6f
         const val TILT_PERIOD = 3.2f
-        const val CRUMBLE_SPEED = 36f // so schnell bricht die bröckelnde Bahn hinter einem weg (130 km/h)
-        const val CRUMBLE_LAG = 14f // so weit hinter der Kugel beginnt sie
         const val BOOST_LENGTH = 5f
+        const val LIFE_SHARE = 0.08f
         const val HOP_TILT = 0.3f // so weit muss man neigen, damit ein Spursprung zur Seite geht
         const val LEAP_LENGTH = 140f // Landebahnen hinter der Schanze
         const val LEAP_DEPTH = 5f

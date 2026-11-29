@@ -18,15 +18,19 @@ interface GameControls {
     fun calibrate()
 }
 
-/** Speicher für den Rekord und das Münzkonto. */
+/** Speicher für Rekord, Coins auf dem Weg zum nächsten Leben und Leben. */
 interface ScoreStore {
     val highScore: Int
     fun saveHighScore(score: Int)
 
-    /** Gesammelte Coins aus allen Läufen. */
+    /** Gesammelte Coins seit dem letzten geschenkten Leben (über alle Läufe). */
     val coins: Int
     fun addCoins(n: Int)
 
-    /** Bezahlt mit Coins vom Konto. false, wenn nicht genug da sind. */
-    fun spendCoins(n: Int): Boolean
+    /** Leben auf Vorrat. */
+    val lives: Int
+    fun addLives(n: Int)
+
+    /** Verbraucht ein Leben. false, wenn keins mehr da ist. */
+    fun useLife(): Boolean
 }

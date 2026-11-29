@@ -28,14 +28,12 @@ class GameWorldTest {
      * Einfacher Autopilot: hält die Spur (inklusive Ausgleich der Fliehkraft), weicht Teil-Lücken aus
      * und springt vor jeder durchgehenden Lücke.
      */
-    private fun pilot(w: GameWorld, jumping: Boolean = true, throttle: Float = -1f, crumbleBoost: Boolean = true): GameInput {
+    private fun pilot(w: GameWorld, jumping: Boolean = true, throttle: Float = -1f): GameInput {
         w.track.frame(w.s, frame)
         val centrifugal = frame.curvature * w.speed * w.speed * (if (frame.banked) GameWorld.BANK_RELIEF else 1f) *
             (if (w.turboTime > 0f) GameWorld.TURBO_GRIP else 1f) -
             (if (w.grounded) w.track.tiltSlopeAt(w.s, w.time) * GameWorld.TILT_PULL else 0f)
-        // Vor und auf der bröckelnden Bahn Vollgas, sonst bricht sie unter einem weg
-        val crumbleAhead = w.track.zones.any { it.kind == ZoneKind.CRUMBLE && w.s > it.s0 - 40f && w.s < it.s1 }
-        val throttleNow = if (crumbleAhead && crumbleBoost) 1f else throttle
+        val throttleNow = throttle
 
         // Zielspur: in Abzweigungen die weiterführende Spur, auf einer unteren Diagonalbahn deren Mitte, sonst die Mitte
         var target = w.track.targetU(w.s + 4f)
@@ -237,6 +235,7 @@ class GameWorldTest {
         for (seed in 1..40) {
             val w = GameWorld(Random(seed))
             w.track.ensure(3000f)
+            w.track.powerUps.clear() // kein Schild oder Turbo, der den Aufprall abfängt
             // Block, vor dem 35 m lang keine Lücke und kein anderes Hindernis liegt
             val block = w.track.obstacles.firstOrNull { b ->
                 b.kind == ObstacleKind.BLOCK && b.s < 900f &&
@@ -648,10 +647,10 @@ class GameWorldTest {
         return null
     }
 
-    private fun driveTo(w: GameWorld, sTarget: Float, crumbleBoost: Boolean = true): Boolean {
+    private fun driveTo(w: GameWorld, sTarget: Float): Boolean {
         var time = 0f
         while (w.s < sTarget && !w.gameOver && time < 600f) {
-            w.update(1f / 60f, pilot(w, crumbleBoost = crumbleBoost)); time += 1f / 60f
+            w.update(1f / 60f, pilot(w)); time += 1f / 60f
         }
         return !w.gameOver
     }
@@ -775,12 +774,21 @@ class GameWorldTest {
     }
 
     @Test
-    fun crumblingTrackCatchesTheSlowAndSparesTheFast() {
-        val (slow, z1) = worldWithZone(ZoneKind.CRUMBLE) ?: throw AssertionError("Keine bröckelnde Bahn")
-        driveTo(slow, z1.s1 + 10f, crumbleBoost = false)
-        assertTrue("Langsam durch die bröckelnde Bahn sollte scheitern", slow.gameOver)
-        val (fast, z2) = worldWithZone(ZoneKind.CRUMBLE)!!
-        assertTrue("Mit Vollgas sollte man der bröckelnden Bahn davonfahren (s=${fast.s})", driveTo(fast, z2.s1 + 10f))
+    fun magnetCoinsNeverTrailBehind() {
+        // Angezogene Coins werden immer schnell eingesammelt, auch bei Vollgas (früher hingen sie hinterher)
+        for (seed in 1..10) {
+            val w = GameWorld(Random(seed))
+            var t = 0f
+            val since = HashMap<Coin, Float>()
+            while (t < 40f && !w.gameOver) {
+                if (w.magnetTime <= 0f) w.activatePower(PowerKind.MAGNET)
+                w.update(1f / 60f, pilot(w, throttle = if (seed % 2 == 0) 1f else -1f)); t += 1f / 60f
+                for (c in w.track.coins) if (c.attracted && !c.taken) {
+                    val t0 = since.getOrPut(c) { t }
+                    assertTrue("Seed $seed: Coin hängt seit ${t - t0} s hinter der Kugel (ds=${c.s - w.s})", t - t0 < 0.6f)
+                }
+            }
+        }
     }
 
     @Test
