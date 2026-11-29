@@ -539,6 +539,45 @@ class GameWorldTest {
     }
 
     @Test
+    fun wrongLaneInAForkCanBeLeftWithASideJump() {
+        var tested = 0
+        for (seed in 1..12) {
+            val w = GameWorld(Random(seed))
+            val t = w.track
+            t.ensure(4000f)
+            val fork = t.forks.firstOrNull { it.s0 < 2500f } ?: continue
+            // absichtlich die falsche Spur neben der richtigen nehmen
+            val wrong = if (fork.survivorU > 0.1f) fork.survivorU - 2.8f else fork.survivorU + 2.8f
+            var time = 0f
+            while (w.s < fork.s0 - 5f && !w.gameOver && time < 600f) {
+                w.update(1f / 60f, pilot(w)); time += 1f / 60f
+            }
+            if (w.gameOver) continue
+            // Auf die falsche Spur lenken und dort bleiben
+            while (w.s < fork.s0 + 95f && !w.gameOver) {
+                w.track.frame(w.s, frame)
+                val cent = frame.curvature * w.speed * w.speed
+                w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent + 20f * (wrong - w.u)) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+            }
+            if (w.gameOver) continue
+            assertTrue("Seed $seed: nicht auf der falschen Spur (u=${w.u})", kotlin.math.abs(w.u - wrong) < 0.6f)
+            // Seitensprung Richtung richtige Spur: beim Absprung kippen, kurz halten, dann normal weiter
+            val dir = if (fork.survivorU > w.u) 1f else -1f
+            w.update(1f / 60f, GameInput(throttle = -1f, steer = dir, jump = true))
+            assertFalse("Seed $seed: Sprung in der Abzweigung nicht möglich", w.grounded)
+            repeat(10) { w.update(1f / 60f, GameInput(throttle = -1f, steer = dir)) }
+            while (!w.grounded && !w.gameOver) w.update(1f / 60f, GameInput(throttle = -1f))
+            time = 0f
+            while (w.s < fork.s1 + 20f && !w.gameOver && time < 60f) {
+                w.update(1f / 60f, pilot(w)); time += 1f / 60f
+            }
+            assertFalse("Seed $seed: nach dem Spurwechsel gestorben bei s=${w.s}", w.gameOver)
+            tested++
+        }
+        assertTrue("Keine Abzweigung getestet", tested > 0)
+    }
+
+    @Test
     fun rondellExistsAndIsGapFree() {
         val t = Track(Random(5))
         t.ensure(1500f)

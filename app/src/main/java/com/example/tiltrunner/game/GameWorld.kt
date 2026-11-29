@@ -88,7 +88,10 @@ class GameWorld(random: Random = Random.Default) {
 
         // Seitlich: Neigung beschleunigt, Dämpfung bremst. In Kurven drückt die Fliehkraft nach außen
         // (Rechtskurve = nach links). Die Schräglage im Rondell mildert das, man muss aber selbst lenken.
-        var a = input.steer.coerceIn(-1f, 1f) * STEER_ACCEL - vu * LATERAL_DAMPING
+        // In der Luft lenkt man schwächer, wird aber auch kaum gebremst: so trägt ein Seitensprung weit.
+        val steerGain = if (grounded) 1f else AIR_STEER
+        val damping = if (grounded) LATERAL_DAMPING else LATERAL_DAMPING_AIR
+        var a = input.steer.coerceIn(-1f, 1f) * STEER_ACCEL * steerGain - vu * damping
         a -= f.curvature * speed * speed * (if (inRondell) BANK_RELIEF else 1f)
         vu += a * d
         u += vu * d
@@ -104,6 +107,8 @@ class GameWorld(random: Random = Random.Default) {
             grounded = false
             // Im Sprung bleibt das Tempo gleich, sonst käme man bei Neigungsänderung nicht auf die andere Seite
             lockedSpeed = speed
+            // Seitensprung: wer beim Absprung kippt, springt schräg (z. B. auf die andere Spur einer Abzweigung)
+            vu += input.steer.coerceIn(-1f, 1f) * JUMP_SIDE_BOOST
         }
 
         // Vertikal: Schwerkraft, dann Landung auf der obersten Bahn, die die Kugel von oben durchquert hat
@@ -123,6 +128,8 @@ class GameWorld(random: Random = Random.Default) {
                 groundLevel = best
                 gravity = FALL_GRAVITY
                 lockedSpeed = 0f
+                // Die Landung fängt den Großteil der Seitwärtsbewegung ab, damit man nicht über die Spur hinausrollt
+                if (!wasGrounded) vu *= LANDING_GRIP
                 fallFrom = Float.NaN
             } else {
                 // Von der Kante gerollt: ab jetzt zählt nur eine Bahn, die deutlich tiefer liegt. Sonst würde die
@@ -220,6 +227,8 @@ class GameWorld(random: Random = Random.Default) {
     private fun jumpAllowed(): Boolean {
         // Auf der Seitenbahn darf man immer springen, um wieder auf die Hauptbahn zu kommen
         if (track.isOnSideLane(s, groundLevel)) return true
+        // In Abzweigungen darf man auf eine andere Spur springen, falls man auf der falschen ist
+        if (track.forks.any { s >= it.s0 && s <= it.s1 }) return true
         val range = max(JUMP_ALLOW_RANGE, speed * 0.7f)
         if (track.isOnLower(s, groundLevel)) return track.lowGaps.any { it.full && it.s1 > s && it.s0 - s <= range }
         return track.gaps.any { it.full && it.s1 > s && it.s0 - s <= range } ||
@@ -234,6 +243,10 @@ class GameWorld(random: Random = Random.Default) {
         const val BANK_RELIEF = 0.45f // Anteil der Fliehkraft, der in der schrägen Rondell-Bahn übrig bleibt
         const val STEER_ACCEL = 40f
         const val LATERAL_DAMPING = 7f
+        const val LATERAL_DAMPING_AIR = 1.5f
+        const val AIR_STEER = 0.5f
+        const val JUMP_SIDE_BOOST = 5f
+        const val LANDING_GRIP = 0.35f
         const val JUMP_ALLOW_RANGE = 32f
         const val JUMP_BUFFER = 0.3f
         const val JUMP_DISTANCE = 13f

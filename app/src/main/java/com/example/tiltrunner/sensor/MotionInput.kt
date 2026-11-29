@@ -5,6 +5,9 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.view.Surface
+import android.view.WindowManager
+import com.example.tiltrunner.gl.GameControls
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.atan2
 import kotlin.math.pow
@@ -18,7 +21,7 @@ import kotlin.math.sqrt
  *   So zählt der Ruck nach oben unabhängig davon, wie schräg das Handy gehalten wird,
  *   und Neigen löst keinen Sprung aus.
  */
-class MotionInput(context: Context) : SensorEventListener {
+class MotionInput(context: Context) : SensorEventListener, GameControls {
 
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val gravitySensor = sensorManager.getDefaultSensor(Sensor.TYPE_GRAVITY)
@@ -29,7 +32,7 @@ class MotionInput(context: Context) : SensorEventListener {
     /** Ab dieser Beschleunigung nach oben (m/s²) zählt ein Ruck als Sprung. */
     @Volatile var jumpThreshold = 3.5f
 
-    val hasSensors: Boolean get() = useDedicatedSensors || accelSensor != null
+    override val hasSensors: Boolean get() = useDedicatedSensors || accelSensor != null
 
     // Gefilterte Schwerkraft (zeigt in der Messkonvention von Android nach oben)
     private var gx = 0f
@@ -54,6 +57,21 @@ class MotionInput(context: Context) : SensorEventListener {
     private var fwdX = 0f; private var fwdY = 0f; private var fwdZ = 1f
 
     private val jumpFlag = AtomicBoolean(false)
+    private val calibrateRequested = AtomicBoolean(false)
+
+    // Richtung "Bildschirm rechts" in Gerätekoordinaten. Bei Handys ist das die x-Achse; bei Tablets, deren
+    // Grundausrichtung quer ist, liegt sie im Hochformat auf der y-Achse.
+    private val screenRight: FloatArray = run {
+        @Suppress("DEPRECATION")
+        val rotation = (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation
+            ?: Surface.ROTATION_0
+        when (rotation) {
+            Surface.ROTATION_90 -> floatArrayOf(0f, 1f, 0f)
+            Surface.ROTATION_180 -> floatArrayOf(-1f, 0f, 0f)
+            Surface.ROTATION_270 -> floatArrayOf(0f, -1f, 0f)
+            else -> floatArrayOf(1f, 0f, 0f)
+        }
+    }
     private var lastJumpNs = 0L
 
     fun start() {
@@ -68,15 +86,28 @@ class MotionInput(context: Context) : SensorEventListener {
 
     fun stop() = sensorManager.unregisterListener(this)
 
-    /** Aktuelle Handyhaltung als "neutral" (geradeaus, Grundtempo) merken. */
-    fun calibrate() {
+    /**
+     * Aktuelle Handyhaltung als "neutral" (geradeaus, Grundtempo) merken. Wird vom Spiel-Thread aufgerufen;
+     * die eigentliche Rechnung passiert beim nächsten Sensorwert im Sensor-Thread, damit sich beide nicht stören.
+     */
+    override fun calibrate() {
+        roll = 0f
+        pitch = 0f
+        pitchBase = 0f
+        jumpFlag.set(false)
+        calibrateRequested.set(true)
+    }
+
+    private fun applyCalibration() {
         val n = sqrt(gx * gx + gy * gy + gz * gz)
         if (haveGravity && n > 1f) {
             upX = gx / n; upY = gy / n; upZ = gz / n
-            // Geräte-x-Achse senkrecht zu "oben" machen
-            var rx = 1f - upX * upX
-            var ry = -upX * upY
-            var rz = -upX * upZ
+            // "Bildschirm rechts" senkrecht zu "oben" machen
+            val sx = screenRight[0]; val sy = screenRight[1]; val sz = screenRight[2]
+            val dot = sx * upX + sy * upY + sz * upZ
+            var rx = sx - dot * upX
+            var ry = sy - dot * upY
+            var rz = sz - dot * upZ
             val rn = sqrt(rx * rx + ry * ry + rz * rz)
             if (rn > 0.1f) { // sonst läge das Handy auf der Seite (Quermodus), das ist nicht vorgesehen
                 rx /= rn; ry /= rn; rz /= rn
@@ -90,21 +121,20 @@ class MotionInput(context: Context) : SensorEventListener {
         roll = 0f
         pitch = 0f
         pitchBase = 0f
-        jumpFlag.set(false)
     }
 
     /** -1 (links) .. 1 (rechts). */
-    fun steer(): Float = scaled(roll, deadzone = DEADZONE, full = STEER_FULL)
+    override fun steer(): Float = scaled(roll, deadzone = DEADZONE, full = STEER_FULL)
 
     /** -1 (zurück, langsamer) .. 1 (nach vorn, schneller). */
-    fun throttle(): Float {
+    override fun throttle(): Float {
         val v = scaled(pitch - pitchBase, deadzone = THROTTLE_DEADZONE, full = THROTTLE_FULL)
         // Gekrümmte Kennlinie: schon eine kleine Neigung bringt spürbar mehr Tempo
         return if (v > 0f) v.pow(0.7f) else v
     }
 
     /** true, wenn seit dem letzten Aufruf ein Ruck erkannt wurde. */
-    fun consumeJump(): Boolean = jumpFlag.getAndSet(false)
+    override fun consumeJump(): Boolean = jumpFlag.getAndSet(false)
 
     override fun onSensorChanged(e: SensorEvent) {
         when (e.sensor.type) {
@@ -132,6 +162,7 @@ class MotionInput(context: Context) : SensorEventListener {
             gy += (y - gy) * smooth
             gz += (z - gz) * smooth
         }
+        if (calibrateRequested.getAndSet(false)) applyCalibration()
         val norm = sqrt(gx * gx + gy * gy + gz * gz)
         if (norm < 1f) return
         // Die Sensoren messen die Gegenkraft zur Schwerkraft (Vektor zeigt nach oben). Zerlegt in das

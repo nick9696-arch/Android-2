@@ -6,7 +6,6 @@ import com.badlogic.gdx.graphics.GL20
 import com.badlogic.gdx.graphics.PerspectiveCamera
 import com.badlogic.gdx.graphics.glutils.ImmediateModeRenderer20
 import com.badlogic.gdx.math.Matrix4
-import com.example.tiltrunner.data.Settings
 import com.example.tiltrunner.game.Frame
 import com.example.tiltrunner.game.GameInput
 import com.example.tiltrunner.game.GameWorld
@@ -14,7 +13,6 @@ import com.example.tiltrunner.game.Obstacle
 import com.example.tiltrunner.game.ObstacleKind
 import com.example.tiltrunner.game.Sample
 import com.example.tiltrunner.game.Track
-import com.example.tiltrunner.sensor.MotionInput
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.acos
@@ -36,9 +34,14 @@ private enum class Phase { READY, COUNTDOWN, PLAYING, GAME_OVER }
  * alles wird aus farbigen Dreiecken zusammengesetzt) plus Bedienung per Neigung und Ruck.
  */
 class TiltRunnerGame(
-    private val motion: MotionInput,
-    private val settings: Settings,
+    private val motion: GameControls,
+    private val settings: ScoreStore,
+    /** Nur für automatische Tests: startet sofort, ohne Tippen. */
+    private val autoStart: Boolean = false,
 ) : ApplicationAdapter() {
+
+    /** Für automatische Tests: die laufende Spielwelt. */
+    internal val currentWorld: GameWorld get() = world
 
     private lateinit var camera: PerspectiveCamera
     private lateinit var gfx: ImmediateModeRenderer20
@@ -149,6 +152,7 @@ class TiltRunnerGame(
         activeMatrix = camera.combined
         gfx.begin(activeMatrix, GL20.GL_TRIANGLES)
         vertexCount = 0
+        drawGrid()
         drawTrack()
         drawSideLanes()
         drawObstacles()
@@ -168,7 +172,7 @@ class TiltRunnerGame(
         phaseTime += dt
         val touched = Gdx.input.justTouched()
         when (phase) {
-            Phase.READY -> if (touched) setPhase(Phase.COUNTDOWN)
+            Phase.READY -> if (touched || autoStart) setPhase(Phase.COUNTDOWN)
             Phase.COUNTDOWN -> {
                 music.countdownProgress = (phaseTime / COUNTDOWN_SECONDS).coerceIn(0f, 1f)
                 if (phaseTime >= COUNTDOWN_SECONDS) {
@@ -203,7 +207,7 @@ class TiltRunnerGame(
                     setPhase(Phase.GAME_OVER)
                 }
             }
-            Phase.GAME_OVER -> if (touched && phaseTime > 0.8f) setPhase(Phase.COUNTDOWN)
+            Phase.GAME_OVER -> if ((touched || autoStart) && phaseTime > 0.8f) setPhase(Phase.COUNTDOWN)
         }
         // Die Musik wird dichter, je schneller die Kugel ist
         music.intensity = if (phase == Phase.PLAYING) {
@@ -330,6 +334,31 @@ class TiltRunnerGame(
         if (hy < 1f) {
             v(-1f, 1f, SKY_TOP_R, SKY_TOP_G, SKY_TOP_B); v(1f, 1f, SKY_TOP_R, SKY_TOP_G, SKY_TOP_B); v(1f, hy, HOR_R, HOR_G, HOR_B)
             v(-1f, 1f, SKY_TOP_R, SKY_TOP_G, SKY_TOP_B); v(1f, hy, HOR_R, HOR_G, HOR_B); v(-1f, hy, HOR_R, HOR_G, HOR_B)
+        }
+        // Sterne: feste Plätze am Himmel, die beim Drehen der Kamera mitwandern und funkeln
+        val yaw = atan2(camera.direction.z, camera.direction.x)
+        val px = 2f / w
+        for (i in 0 until STARS) {
+            val hx = ((i * 7919 + 13) % 1000) / 1000f
+            val hyR = ((i * 104729 + 7) % 1000) / 1000f
+            val period = 1.6f
+            val ang = ((hx * period - yaw * 0.5f) % period + period) % period
+            val sx = ang / period * 2.4f - 1.2f
+            val sy = hy + 0.04f + (1f - hy) * hyR
+            if (sx < -1f || sx > 1f || sy > 1f) continue
+            val tw = 0.55f + 0.45f * sin(animTime * (1.5f + (i % 5)) + i)
+            val size = px * (if (i % 11 == 0) 2.2f else 1.3f)
+            // Farbe des Himmels an dieser Stelle aufhellen
+            val k = ((1f - sy) / (1f - hy)).coerceIn(0f, 1f)
+            val br = SKY_TOP_R + (HOR_R - SKY_TOP_R) * k
+            val bgc = SKY_TOP_G + (HOR_G - SKY_TOP_G) * k
+            val bb = SKY_TOP_B + (HOR_B - SKY_TOP_B) * k
+            val cr = br + (0.95f - br) * tw
+            val cg = bgc + (0.92f - bgc) * tw
+            val cb = bb + (1.0f - bb) * tw
+            val sh = size * w / h
+            v(sx - size, sy - sh, cr, cg, cb); v(sx + size, sy - sh, cr, cg, cb); v(sx + size, sy + sh, cr, cg, cb)
+            v(sx - size, sy - sh, cr, cg, cb); v(sx + size, sy + sh, cr, cg, cb); v(sx - size, sy + sh, cr, cg, cb)
         }
         // Sonne: Halbkreis aus waagerechten Streifen, unten mit Lücken
         val rx = 0.5f
@@ -911,20 +940,12 @@ class TiltRunnerGame(
     }
 
     /**
-     * Neongelbe Spur: zeichnet den Weg nach, den die Kugel gerade gefahren ist (auch den Bogen bei Sprüngen).
-     * Weich auslaufende Ränder statt einer deckenden Fläche; nach hinten wird sie schmaler, blasser und verliert
-     * die Farbe (von Neongelb zu einem kühlen Weiß). Dazu funkeln ein paar Sterne in der Spur.
+     * Lichtwand wie im Film Tron: eine halbtransparente, senkrechte Wand entlang des Wegs, den die Kugel gefahren ist
+     * (auch im Bogen bei Sprüngen), mit leuchtender Oberkante und Bodenlinie. Nach hinten wird sie niedriger,
+     * blasser und verliert die Farbe (Neongelb zu kühlem Weiß-Lila).
      */
     private fun drawGlow() {
         if (histCount < 2) return
-        val dir = camera.direction
-        val up = camera.up
-        var cRx = dir.y * up.z - dir.z * up.y
-        var cRy = dir.z * up.x - dir.x * up.z
-        var cRz = dir.x * up.y - dir.y * up.x
-        val cRl = sqrt(cRx * cRx + cRy * cRy + cRz * cRz).coerceAtLeast(1e-4f)
-        cRx /= cRl; cRy /= cRl; cRz /= cRl
-
         Gdx.gl.glEnable(GL20.GL_BLEND)
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE)
         Gdx.gl.glDepthMask(false)
@@ -936,7 +957,7 @@ class TiltRunnerGame(
         val f = lookFrame
         val alive = 1f - world.deathProgress
         var havePrev = false
-        var pX = 0f; var pY = 0f; var pZ = 0f; var pRx = 0f; var pRz = 0f; var pM = 0f
+        var pX = 0f; var pY = 0f; var pZ = 0f; var pM = 0f; var pRx = 0f; var pRz = 0f
         for (k in 0 until histCount) {
             val idx = ((histHead - 1 - k) % HISTORY + HISTORY) % HISTORY
             val age = world.s - histS[idx]
@@ -947,38 +968,47 @@ class TiltRunnerGame(
             val z = f.z + f.rightZ * histU[idx]
             val y = f.y - f.bank * histU[idx] + histY[idx] + TRAIL_LIFT
             if (havePrev) {
-                ensureRoom(24)
-                // Weicher Schein: zwei Hälften, außen durchsichtig, in der Mitte am hellsten
-                trailBand(pX, pY, pZ, pRx, pRz, pM, x, y, z, f.rightX, f.rightZ, m, TRAIL_GLOW_W, TRAIL_GLOW_A, alive)
-                // Dünner, heller Kern, der schneller verblasst
-                trailBand(pX, pY, pZ, pRx, pRz, pM, x, y, z, f.rightX, f.rightZ, m, TRAIL_CORE_W, TRAIL_CORE_A, alive, core = true)
+                ensureRoom(30)
+                val fa = (1f - pM).pow(1.6f) * alive
+                val fb = (1f - m).pow(1.6f) * alive
+                val hA = TRAIL_H * (1f - 0.35f * pM)
+                val hB = TRAIL_H * (1f - 0.35f * m)
+                val ar = trailR(pM); val ag = trailG(pM); val ab = trailB(pM)
+                val br = trailR(m); val bg = trailG(m); val bb = trailB(m)
+                // Wand: unten fast durchsichtig, nach oben heller
+                vertA(pX, pY, pZ, ar, ag, ab, 0.08f * fa)
+                vertA(pX, pY + hA, pZ, ar, ag, ab, 0.45f * fa)
+                vertA(x, y + hB, z, br, bg, bb, 0.45f * fb)
+                vertA(pX, pY, pZ, ar, ag, ab, 0.08f * fa)
+                vertA(x, y + hB, z, br, bg, bb, 0.45f * fb)
+                vertA(x, y, z, br, bg, bb, 0.08f * fb)
+                // Weicher Lichtschein auf dem Boden zu beiden Seiten der Wand
+                for (side in sides) {
+                    val wa = TRAIL_FLOOR_W * (1f - 0.6f * pM) * side
+                    val wb = TRAIL_FLOOR_W * (1f - 0.6f * m) * side
+                    vertA(pX, pY, pZ, ar, ag, ab, 0.35f * fa)
+                    vertA(pX + pRx * wa, pY, pZ + pRz * wa, ar, ag, ab, 0f)
+                    vertA(x + f.rightX * wb, y, z + f.rightZ * wb, br, bg, bb, 0f)
+                    vertA(pX, pY, pZ, ar, ag, ab, 0.35f * fa)
+                    vertA(x + f.rightX * wb, y, z + f.rightZ * wb, br, bg, bb, 0f)
+                    vertA(x, y, z, br, bg, bb, 0.35f * fb)
+                }
+                // Leuchtende Oberkante
+                vertA(pX, pY + hA - TRAIL_EDGE, pZ, ar, ag, ab, 0.95f * fa)
+                vertA(pX, pY + hA, pZ, 1f, 1f, 0.9f, 0.95f * fa)
+                vertA(x, y + hB, z, 1f, 1f, 0.9f, 0.95f * fb)
+                vertA(pX, pY + hA - TRAIL_EDGE, pZ, ar, ag, ab, 0.95f * fa)
+                vertA(x, y + hB, z, 1f, 1f, 0.9f, 0.95f * fb)
+                vertA(x, y + hB - TRAIL_EDGE, z, br, bg, bb, 0.95f * fb)
+                // Bodenlinie
+                vertA(pX, pY, pZ, ar, ag, ab, 0.6f * fa)
+                vertA(pX, pY + TRAIL_EDGE, pZ, ar, ag, ab, 0.6f * fa)
+                vertA(x, y + TRAIL_EDGE, z, br, bg, bb, 0.6f * fb)
+                vertA(pX, pY, pZ, ar, ag, ab, 0.6f * fa)
+                vertA(x, y + TRAIL_EDGE, z, br, bg, bb, 0.6f * fb)
+                vertA(x, y, z, br, bg, bb, 0.6f * fb)
             }
-            // Funkelnde Sterne, die in der Spur zurückbleiben
-            val id = floor(histS[idx] * 1.7f).toInt()
-            if (id % 3 == 0 && m > 0.08f) {
-                val jitter = ((id * 7919) % 100) / 100f - 0.5f
-                val twinkle = 0.5f + 0.5f * sin(animTime * 14f + id)
-                val sa = 0.8f * twinkle * (1f - m) * alive
-                val sz = 0.045f + 0.03f * twinkle
-                val sx = x + f.rightX * jitter * 0.5f
-                val sz2 = z + f.rightZ * jitter * 0.5f
-                val sy = y + 0.08f + 0.25f * m * ((id * 31) % 7) / 7f
-                ensureRoom(12)
-                // kleiner Stern aus zwei gekreuzten Rauten
-                vertA(sx - cRx * sz, sy - cRy * sz, sz2 - cRz * sz, 1f, 1f, 0.85f, sa)
-                vertA(sx, sy + sz * 2.2f, sz2, 1f, 1f, 0.85f, 0f)
-                vertA(sx + cRx * sz, sy + cRy * sz, sz2 + cRz * sz, 1f, 1f, 0.85f, sa)
-                vertA(sx - cRx * sz, sy - cRy * sz, sz2 - cRz * sz, 1f, 1f, 0.85f, sa)
-                vertA(sx, sy - sz * 2.2f, sz2, 1f, 1f, 0.85f, 0f)
-                vertA(sx + cRx * sz, sy + cRy * sz, sz2 + cRz * sz, 1f, 1f, 0.85f, sa)
-                vertA(sx - cRx * sz * 2.2f, sy - cRy * sz * 2.2f, sz2 - cRz * sz * 2.2f, 1f, 1f, 0.85f, 0f)
-                vertA(sx, sy + sz, sz2, 1f, 1f, 0.85f, sa)
-                vertA(sx, sy - sz, sz2, 1f, 1f, 0.85f, sa)
-                vertA(sx + cRx * sz * 2.2f, sy + cRy * sz * 2.2f, sz2 + cRz * sz * 2.2f, 1f, 1f, 0.85f, 0f)
-                vertA(sx, sy + sz, sz2, 1f, 1f, 0.85f, sa)
-                vertA(sx, sy - sz, sz2, 1f, 1f, 0.85f, sa)
-            }
-            pX = x; pY = y; pZ = z; pRx = f.rightX; pRz = f.rightZ; pM = m
+            pX = x; pY = y; pZ = z; pM = m; pRx = f.rightX; pRz = f.rightZ
             havePrev = true
         }
 
@@ -987,43 +1017,10 @@ class TiltRunnerGame(
         Gdx.gl.glDisable(GL20.GL_BLEND)
     }
 
-    /**
-     * Ein Stück Spur zwischen zwei Punkten, quer weich auslaufend. m = 0 an der Kugel, 1 am Ende der Spur:
-     * Farbe geht von Neongelb zu kühlem Weiß, Breite und Helligkeit nehmen ab.
-     */
-    private fun trailBand(
-        ax: Float, ay: Float, az: Float, aRx: Float, aRz: Float, am: Float,
-        bx: Float, by: Float, bz: Float, bRx: Float, bRz: Float, bm: Float,
-        width: Float, alpha: Float, alive: Float, core: Boolean = false,
-    ) {
-        fun col(m: Float, out: Int): Float {
-            // Neongelb (1, 0.92, 0.2) -> kühles, entsättigtes Weiß-Lila (0.72, 0.74, 0.95)
-            return when (out) {
-                0 -> 1f + (0.72f - 1f) * m
-                1 -> 0.92f + (0.74f - 0.92f) * m
-                else -> (if (core) 0.55f else 0.2f) + (0.95f - (if (core) 0.55f else 0.2f)) * m
-            }
-        }
-        val fadeA = if (core) (1f - am).pow(3f) else (1f - am).pow(2f)
-        val fadeB = if (core) (1f - bm).pow(3f) else (1f - bm).pow(2f)
-        val aA = alpha * fadeA * alive
-        val aB = alpha * fadeB * alive
-        val wA = width * (1f - 0.75f * am)
-        val wB = width * (1f - 0.75f * bm)
-        val ar = col(am, 0); val ag = col(am, 1); val ab = col(am, 2)
-        val br = col(bm, 0); val bg = col(bm, 1); val bb = col(bm, 2)
-        for (side in sides) {
-            // Außenkante (durchsichtig) und Mitte (hell)
-            val aOx = ax + aRx * wA * side; val aOz = az + aRz * wA * side
-            val bOx = bx + bRx * wB * side; val bOz = bz + bRz * wB * side
-            vertA(ax, ay, az, ar, ag, ab, aA)
-            vertA(aOx, ay, aOz, ar, ag, ab, 0f)
-            vertA(bOx, by, bOz, br, bg, bb, 0f)
-            vertA(ax, ay, az, ar, ag, ab, aA)
-            vertA(bOx, by, bOz, br, bg, bb, 0f)
-            vertA(bx, by, bz, br, bg, bb, aB)
-        }
-    }
+    // Farbe der Lichtwand: Neongelb an der Kugel, nach hinten entsättigt (m = 0 an der Kugel, 1 am Ende)
+    private fun trailR(m: Float) = 1.0f + (0.62f - 1.0f) * m
+    private fun trailG(m: Float) = 0.86f + (0.64f - 0.86f) * m
+    private fun trailB(m: Float) = 0.12f + (0.86f - 0.12f) * m
 
     /**
      * Glatte Kugel mit weichem Licht, Glanzpunkt und Randlicht. f gibt die Ausrichtung (Fahrtrichtung),
@@ -1105,6 +1102,49 @@ class TiltRunnerGame(
             vert(sphereTmp[o], sphereTmp[o + 1], sphereTmp[o + 2], sphereTmp[o + 3], sphereTmp[o + 4], sphereTmp[o + 5])
         }
     }
+
+    // ------------------------------------------------------------------ Zeichnen: Neon-Gitter tief unter der Bahn
+
+    /** Synthwave-Gitter weit unter der Strecke: gibt Tiefe und Tempo, sichtbar neben der Bahn und durch Lücken. */
+    private fun drawGrid() {
+        val baseY = ballFrame.y + camLevel - GRID_DEPTH
+        val cx = camera.position.x
+        val cz = camera.position.z
+        val hw = GRID_LINE_W
+        val x0 = floor((cx - GRID_RANGE) / GRID_SPACING) * GRID_SPACING
+        val z0 = floor((cz - GRID_RANGE) / GRID_SPACING) * GRID_SPACING
+        val lines = (2f * GRID_RANGE / GRID_SPACING).toInt() + 1
+        val seg = GRID_SEGMENT
+        val segs = (2f * GRID_RANGE / seg).toInt()
+        for (dirIdx in 0..1) {
+            for (i in 0 until lines) {
+                val c = (if (dirIdx == 0) x0 else z0) + i * GRID_SPACING
+                for (j in 0 until segs) {
+                    val a0 = (if (dirIdx == 0) cz else cx) - GRID_RANGE + j * seg
+                    val a1 = a0 + seg
+                    // Helligkeit nach Entfernung zur Kamera (waagerecht), am Rand in die Horizontfarbe
+                    val ax: Float; val az: Float; val bx: Float; val bz: Float
+                    if (dirIdx == 0) { ax = c; az = a0; bx = c; bz = a1 } else { ax = a0; az = c; bx = a1; bz = c }
+                    val da = sqrt((ax - cx) * (ax - cx) + (az - cz) * (az - cz))
+                    val db = sqrt((bx - cx) * (bx - cx) + (bz - cz) * (bz - cz))
+                    if (da > GRID_RANGE && db > GRID_RANGE) continue
+                    val fa = ((da - 30f) / (GRID_RANGE - 30f)).coerceIn(0f, 1f)
+                    val fb = ((db - 30f) / (GRID_RANGE - 30f)).coerceIn(0f, 1f)
+                    val ra = 0.70f + (HOR_R - 0.70f) * fa; val ga = 0.16f + (HOR_G - 0.16f) * fa; val ba = 0.85f + (HOR_B - 0.85f) * fa
+                    val rb = 0.70f + (HOR_R - 0.70f) * fb; val gb = 0.16f + (HOR_G - 0.16f) * fb; val bb = 0.85f + (HOR_B - 0.85f) * fb
+                    ensureRoom(6)
+                    if (dirIdx == 0) {
+                        vert(ax - hw, baseY, az, ra, ga, ba); vert(ax + hw, baseY, az, ra, ga, ba); vert(bx + hw, baseY, bz, rb, gb, bb)
+                        vert(ax - hw, baseY, az, ra, ga, ba); vert(bx + hw, baseY, bz, rb, gb, bb); vert(bx - hw, baseY, bz, rb, gb, bb)
+                    } else {
+                        vert(ax, baseY, az - hw, ra, ga, ba); vert(ax, baseY, az + hw, ra, ga, ba); vert(bx, baseY, bz + hw, rb, gb, bb)
+                        vert(ax, baseY, az - hw, ra, ga, ba); vert(bx, baseY, bz + hw, rb, gb, bb); vert(bx, baseY, bz - hw, rb, gb, bb)
+                    }
+                }
+            }
+        }
+    }
+
 
     // ------------------------------------------------------------------ Anzeige (HUD) im Arcade-Stil
 
@@ -1284,12 +1324,17 @@ class TiltRunnerGame(
         const val RIM_H = 0.22f
         const val BALL_R = GameWorld.BALL_RADIUS
         const val COIN_R = 0.38f
-        const val TRAIL_LEN = 18f // Länge der Spur in Metern
-        const val TRAIL_GLOW_W = 0.22f // halbe Breite des Scheins
-        const val TRAIL_GLOW_A = 0.42f
-        const val TRAIL_CORE_W = 0.05f
-        const val TRAIL_CORE_A = 0.55f
-        const val TRAIL_LIFT = 0.05f
+        const val STARS = 220
+        const val TRAIL_LEN = 22f // Länge der Lichtwand in Metern
+        const val TRAIL_H = 0.5f // Höhe der Lichtwand
+        const val TRAIL_EDGE = 0.06f
+        const val TRAIL_FLOOR_W = 0.28f
+        const val GRID_DEPTH = 45f
+        const val GRID_SPACING = 12f
+        const val GRID_RANGE = 240f
+        const val GRID_SEGMENT = 30f
+        const val GRID_LINE_W = 0.45f
+        const val TRAIL_LIFT = 0.01f
         const val HISTORY = 256
         const val COIN_THICKNESS = 0.09f
         const val COIN_SEGMENTS = 24
