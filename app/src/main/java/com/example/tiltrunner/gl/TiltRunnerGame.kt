@@ -53,6 +53,8 @@ class TiltRunnerGame(
     private var layerOff = 0f // Höhenversatz der gerade gezeichneten Bahn
     private var objOff = 0f // Höhenversatz des gerade gezeichneten Hindernisses
     private var animTime = 0f
+    private val music = ChiptuneMusic()
+    private val sides = intArrayOf(-1, 1)
     private var activeMatrix: Matrix4 = Matrix4()
     private val hudMatrix = Matrix4()
 
@@ -102,6 +104,7 @@ class TiltRunnerGame(
         camera.far = 200f
         gfx = ImmediateModeRenderer20(MAX_VERTICES, false, true, 0)
         highScore = settings.highScore
+        music.start()
         resize(Gdx.graphics.width, Gdx.graphics.height)
     }
 
@@ -111,7 +114,12 @@ class TiltRunnerGame(
         camera.update()
     }
 
+    override fun resume() {
+        music.resume()
+    }
+
     override fun pause() {
+        music.pause()
         // Beim Wegwechseln nicht weiterlaufen lassen
         if (phase == Phase.PLAYING || phase == Phase.COUNTDOWN) {
             world = GameWorld()
@@ -175,6 +183,12 @@ class TiltRunnerGame(
                 }
             }
             Phase.GAME_OVER -> if (touched && phaseTime > 0.8f) setPhase(Phase.COUNTDOWN)
+        }
+        // Die Musik wird dichter, je schneller die Kugel ist
+        music.intensity = if (phase == Phase.PLAYING) {
+            ((world.speed - GameWorld.MIN_SPEED) / (GameWorld.MAX_SPEED - GameWorld.MIN_SPEED)).coerceIn(0f, 1f)
+        } else {
+            0f
         }
     }
 
@@ -539,43 +553,94 @@ class TiltRunnerGame(
         for (c in t.coins) {
             if (c.taken) continue
             val dist = c.s - world.s
-            if (dist < -5f || dist > 90f) continue
+            if (dist < -5f || dist > 100f) continue
             val f = obsFrame
             t.frame(c.s, f)
             val off = if (c.layer == 0) t.mainOffsetAt(c.s) else t.lowerOffsetAt(c.s)
             val cx = f.x + f.rightX * c.u
             val cz = f.z + f.rightZ * c.u
-            val cy = f.y - f.bank * c.u + off + c.h + sin(animTime * 3f + c.s) * 0.06f
-            // Die Münze steht aufrecht und dreht sich um die Hochachse
-            val a = animTime * 4f + c.s * 0.6f
+            val cy = f.y - f.bank * c.u + off + c.h + sin(animTime * 3f + c.s) * 0.05f
+            // Die Münze steht aufrecht und dreht sich langsam um die Hochachse
+            val a = animTime * 2.4f + c.s * 0.6f
             val ax = f.rightX * cos(a) + f.dirX * sin(a)
             val az = f.rightZ * cos(a) + f.dirZ * sin(a)
             val nx = -f.rightX * sin(a) + f.dirX * cos(a)
             val nz = -f.rightZ * sin(a) + f.dirZ * cos(a)
-            val face = 0.75f + 0.25f * abs(sin(a))
-            disc(cx, cy, cz, ax, az, nx, nz, COIN_R, 0f,
-                fogged(dist, 1.0f * face, HOR_R), fogged(dist, 0.78f * face, HOR_G), fogged(dist, 0.1f * face, HOR_B))
-            for (side in intArrayOf(-1, 1)) {
-                disc(cx, cy, cz, ax, az, nx, nz, COIN_R * 0.62f, 0.025f * side,
-                    fogged(dist, 1.0f, HOR_R), fogged(dist, 0.93f * face, HOR_G), fogged(dist, 0.45f * face, HOR_B))
-            }
+            drawCoin(cx, cy, cz, ax, az, nx, nz, dist)
         }
     }
 
-    private fun disc(
-        cx: Float, cy: Float, cz: Float, ax: Float, az: Float, nx: Float, nz: Float,
-        radius: Float, off: Float, r: Float, g: Float, b: Float,
+    private fun fogR(dist: Float, c: Float) = fogged(dist, c, HOR_R)
+    private fun fogG(dist: Float, c: Float) = fogged(dist, c, HOR_G)
+    private fun fogB(dist: Float, c: Float) = fogged(dist, c, HOR_B)
+
+    /**
+     * Dicke Münze mit Rand, erhabenem Innenfeld und Raute als Prägung. (ax, az) ist die Richtung der
+     * Scheibenebene, (nx, nz) die Flächennormale.
+     */
+    private fun drawCoin(
+        cx: Float, cy: Float, cz: Float, ax: Float, az: Float, nx: Float, nz: Float, dist: Float,
     ) {
-        val segs = 12
-        ensureRoom(segs * 3)
-        val mx = cx + nx * off
-        val mz = cz + nz * off
+        val segs = COIN_SEGMENTS
+        val rad = COIN_R
+        val half = COIN_THICKNESS / 2f
+        ensureRoom(segs * 24 + 12) // pro Segment: Rand 6 + je Seite Ring 6 und Innenfeld 3, dazu die Raute
+
+        fun px(ang: Float, r: Float, off: Float) = cx + ax * cos(ang) * r + nx * off
+        fun py(ang: Float, r: Float) = cy + sin(ang) * r
+        fun pz(ang: Float, r: Float, off: Float) = cz + az * cos(ang) * r + nz * off
+        // Oben heller, unten dunkler: gibt der Münze Rundung
+        fun shade(ang: Float) = 0.78f + 0.3f * sin(ang)
+
         for (i in 0 until segs) {
             val a0 = (2.0 * PI * i / segs).toFloat()
             val a1 = (2.0 * PI * (i + 1) / segs).toFloat()
-            vert(mx, cy, mz, r, g, b)
-            vert(mx + ax * cos(a0) * radius, cy + sin(a0) * radius, mz + az * cos(a0) * radius, r, g, b)
-            vert(mx + ax * cos(a1) * radius, cy + sin(a1) * radius, mz + az * cos(a1) * radius, r, g, b)
+            val s0 = shade(a0)
+            val s1 = shade(a1)
+
+            // Rand (Mantelfläche)
+            val rr0 = fogR(dist, 0.80f * s0); val rg0 = fogG(dist, 0.55f * s0); val rb0 = fogB(dist, 0.05f * s0)
+            val rr1 = fogR(dist, 0.80f * s1); val rg1 = fogG(dist, 0.55f * s1); val rb1 = fogB(dist, 0.05f * s1)
+            vert(px(a0, rad, -half), py(a0, rad), pz(a0, rad, -half), rr0, rg0, rb0)
+            vert(px(a0, rad, half), py(a0, rad), pz(a0, rad, half), rr0, rg0, rb0)
+            vert(px(a1, rad, half), py(a1, rad), pz(a1, rad, half), rr1, rg1, rb1)
+            vert(px(a0, rad, -half), py(a0, rad), pz(a0, rad, -half), rr0, rg0, rb0)
+            vert(px(a1, rad, half), py(a1, rad), pz(a1, rad, half), rr1, rg1, rb1)
+            vert(px(a1, rad, -half), py(a1, rad), pz(a1, rad, -half), rr1, rg1, rb1)
+
+            for (side in sides) {
+                val o = half * side
+                val oi = (half + 0.012f) * side
+                // Außenring (dunkleres Gold)
+                val or0 = fogR(dist, 0.92f * s0); val og0 = fogG(dist, 0.62f * s0); val ob0 = fogB(dist, 0.06f * s0)
+                val or1 = fogR(dist, 0.92f * s1); val og1 = fogG(dist, 0.62f * s1); val ob1 = fogB(dist, 0.06f * s1)
+                val inner = rad * 0.74f
+                vert(px(a0, rad, o), py(a0, rad), pz(a0, rad, o), or0, og0, ob0)
+                vert(px(a1, rad, o), py(a1, rad), pz(a1, rad, o), or1, og1, ob1)
+                vert(px(a1, inner, o), py(a1, inner), pz(a1, inner, o), or1, og1, ob1)
+                vert(px(a0, rad, o), py(a0, rad), pz(a0, rad, o), or0, og0, ob0)
+                vert(px(a1, inner, o), py(a1, inner), pz(a1, inner, o), or1, og1, ob1)
+                vert(px(a0, inner, o), py(a0, inner), pz(a0, inner, o), or0, og0, ob0)
+                // Erhabenes, helles Innenfeld
+                val ir0 = fogR(dist, 1.00f * s0 + 0.1f); val ig0 = fogG(dist, 0.88f * s0 + 0.08f); val ib0 = fogB(dist, 0.22f * s0)
+                val ir1 = fogR(dist, 1.00f * s1 + 0.1f); val ig1 = fogG(dist, 0.88f * s1 + 0.08f); val ib1 = fogB(dist, 0.22f * s1)
+                vert(px(a0, 0f, oi), cy, pz(a0, 0f, oi), fogR(dist, 1f), fogG(dist, 0.92f), fogB(dist, 0.3f))
+                vert(px(a0, inner, oi), py(a0, inner), pz(a0, inner, oi), ir0, ig0, ib0)
+                vert(px(a1, inner, oi), py(a1, inner), pz(a1, inner, oi), ir1, ig1, ib1)
+            }
+        }
+
+        // Geprägte Raute in der Mitte beider Seiten
+        val d = rad * 0.4f
+        val er = fogR(dist, 0.78f); val eg = fogG(dist, 0.5f); val eb = fogB(dist, 0.04f)
+        for (side in sides) {
+            val oe = (half + 0.026f) * side
+            val ex = cx + nx * oe
+            val ez = cz + nz * oe
+            val dx = ax * d * 0.7f
+            val dz = az * d * 0.7f
+            vert(ex, cy + d, ez, er, eg, eb); vert(ex - dx, cy, ez - dz, er, eg, eb); vert(ex + dx, cy, ez + dz, er, eg, eb)
+            vert(ex, cy - d, ez, er, eg, eb); vert(ex - dx, cy, ez - dz, er, eg, eb); vert(ex + dx, cy, ez + dz, er, eg, eb)
         }
     }
 
@@ -874,6 +939,7 @@ class TiltRunnerGame(
     }
 
     override fun dispose() {
+        music.dispose()
         gfx.dispose()
     }
 
@@ -890,17 +956,19 @@ class TiltRunnerGame(
         const val RONDELL_CAM_AHEAD = 0.5f
         const val RONDELL_CAM_HEIGHT = 6.5f
         const val VIEW_BEHIND = 15f
-        const val VIEW_AHEAD = 130f
+        const val VIEW_AHEAD = 150f
         const val NEAR_DETAIL = 45f
-        const val FOG_START = 50f
-        const val FOG_END = 130f
+        const val FOG_START = 60f
+        const val FOG_END = 150f
 
         const val THICKNESS = 0.6f
         const val MIN_PIECE = 0.02f
         const val RIM_W = 0.14f
         const val RIM_H = 0.22f
         const val BALL_R = GameWorld.BALL_RADIUS
-        const val COIN_R = 0.32f
+        const val COIN_R = 0.38f
+        const val COIN_THICKNESS = 0.09f
+        const val COIN_SEGMENTS = 24
 
         const val SPHERE_STACKS = 14
         const val SPHERE_SLICES = 28

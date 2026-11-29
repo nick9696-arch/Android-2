@@ -35,7 +35,7 @@ class GameWorldTest {
 
         // Teil-Lücke voraus, die auf der Zielspur liegt: auf der freien Seite vorbeifahren
         val partial = w.track.gaps
-            .filter { !it.full && it.s1 > w.s && it.s0 - w.s < 14f && target in (it.u0 - 0.9f)..(it.u1 + 0.9f) }
+            .filter { !it.full && it.s1 > w.s && it.s0 - w.s < 24f && target in (it.u0 - 0.9f)..(it.u1 + 0.9f) }
             .minByOrNull { it.s0 }
         if (partial != null) {
             val lo = w.track.uMinAt(partial.s0)
@@ -46,10 +46,10 @@ class GameWorldTest {
         }
 
         // Hindernis voraus
-        val ob = w.track.obstacles.filter { it.s > w.s - 0.6f && it.s - w.s < 12f }.minByOrNull { it.s }
+        val ob = w.track.obstacles.filter { it.s > w.s - 0.6f && it.s - w.s < 22f }.minByOrNull { it.s }
         var barAhead = false
         // Solange eine Teil-Lücke direkt voraus oder unter einem liegt, bleibt man auf der gewählten Seite
-        val gapBlocksLaneChange = w.track.gaps.any { !it.full && it.s1 + 0.5f > w.s && it.s0 - w.s < 3f }
+        val gapBlocksLaneChange = w.track.gaps.any { !it.full && it.s1 + 0.5f > w.s && it.s0 - w.s < 6f }
         if (ob != null && !gapBlocksLaneChange) {
             val lo = w.track.uMinAt(ob.s)
             val hi = w.track.uMaxAt(ob.s)
@@ -154,23 +154,32 @@ class GameWorldTest {
 
     @Test
     fun driftingIntoABlockIsFatal() {
+        var tested = 0
         for (seed in 1..10) {
             val w = GameWorld(Random(seed))
-            val block = w.track.also { it.ensure(3000f) }.obstacles.firstOrNull { it.kind == ObstacleKind.BLOCK && it.s < 900f } ?: continue
-            // Wie der Autopilot fahren, aber genau auf das Hindernis zielen
+            w.track.ensure(3000f)
+            // Block, vor dem 35 m lang keine Lücke und kein anderes Hindernis liegt
+            val block = w.track.obstacles.firstOrNull { b ->
+                b.kind == ObstacleKind.BLOCK && b.s < 900f &&
+                    w.track.gaps.none { it.s1 > b.s - 35f && it.s0 < b.s + 3f } &&
+                    w.track.obstacles.none { it !== b && it.s > b.s - 35f && it.s < b.s + 3f }
+            } ?: continue
+            // Wie der Autopilot fahren, aber ab 25 m vorher genau auf das Hindernis zielen
             var time = 0f
-            while (w.s < block.s - 6f && !w.gameOver && time < 400f) {
+            while (w.s < block.s - 25f && !w.gameOver && time < 400f) {
                 w.update(1f / 60f, pilot(w)); time += 1f / 60f
             }
             if (w.gameOver) continue
             while (w.s < block.s + 2f && !w.gameOver) {
-                val steer = ((block.u - w.u) * 4f / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
+                w.track.frame(w.s, frame)
+                val centrifugal = if (frame.banked) 0f else frame.curvature * w.speed * w.speed
+                val steer = ((centrifugal + (block.u - w.u) * 12f) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
                 w.update(1f / 60f, GameInput(throttle = -1f, steer = steer))
             }
-            assertTrue("Seed $seed: Block nicht getroffen", w.gameOver && w.crashed)
-            return
+            assertTrue("Seed $seed: Block nicht getroffen (s=${w.s}, u=${w.u}, block u=${block.u})", w.gameOver && w.crashed)
+            tested++
         }
-        throw AssertionError("Kein Block gefunden")
+        assertTrue("Kein Block zum Testen gefunden", tested > 0)
     }
 
     @Test

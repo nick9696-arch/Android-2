@@ -18,7 +18,7 @@ class GameActivity : AndroidApplication() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val settings = Settings(this)
-        motion = MotionInput(this).also { it.jumpThreshold = settings.jumpThreshold }
+        motion = MotionInput(this)
 
         val config = AndroidApplicationConfiguration().apply {
             // Die Sensoren liest MotionInput selbst, libGDX soll keine eigenen anmelden
@@ -26,7 +26,7 @@ class GameActivity : AndroidApplication() {
             useCompass = false
             useGyroscope = false
             useImmersiveMode = true
-            numSamples = 2
+            numSamples = 4 // glattere Kanten
         }
         initialize(TiltRunnerGame(motion, settings), config)
     }

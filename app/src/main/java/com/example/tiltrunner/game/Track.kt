@@ -310,15 +310,15 @@ class Track(private val random: Random) {
             return
         }
         when {
-            pieceCount == 1 -> normalPiece(45f, 0f, 0f, 0f, d)
+            pieceCount == 1 -> normalPiece(70f, 0f, 0f, 0f, d)
             afterDeck -> {
                 // Nach dem Abstieg Platz zum Landen und Sortieren
                 afterDeck = false
-                normalPiece(30f, 0f, 0f, 0f, d)
+                normalPiece(55f, 0f, 0f, 0f, d)
             }
             afterRondell -> {
                 afterRondell = false
-                normalPiece(25f, 0f, 0f, 0f, d)
+                normalPiece(45f, 0f, 0f, 0f, d)
             }
             pieceCount >= 4 && random.nextFloat() < 0.22f -> {
                 // Rondell: breit, schräg, spiralförmig bergab. Hier gibt es Pause zum Durchatmen.
@@ -333,12 +333,13 @@ class Track(private val random: Random) {
             pieceCount >= 6 && pieceCount - lastForkPiece >= 3 && pieceCount - lastDeckPiece >= 3 &&
                 random.nextFloat() < 0.3f -> deckPiece(d)
             random.nextFloat() < 0.4f -> {
-                val length = 30f + random.nextFloat() * 40f
+                val length = 55f + random.nextFloat() * 60f
                 normalPiece(length, 0f, -0.07f + random.nextFloat() * 0.12f, 1f, d)
             }
             else -> {
                 val sign = if (random.nextBoolean()) 1f else -1f
-                val radius = max(10f, 18f + random.nextFloat() * 14f - d * 8f)
+                // Weite Kurven: bei 70 km/h wäre ein enger Radius mit der Lenkung nicht zu halten
+                val radius = max(20f, 26f + random.nextFloat() * 20f - d * 6f)
                 val angle = Math.toRadians((50 + random.nextInt(70)).toDouble()).toFloat()
                 normalPiece(angle * radius, sign / radius, 0f, 0.5f, d)
             }
@@ -375,14 +376,14 @@ class Track(private val random: Random) {
         startPiece(length, 0f, 0f, false, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, 0.7f, d, NORMAL_EDGE_RATE)
         decks += Deck(s0, s0 + length, DECK_DEPTH, DECK_TAPER, DECK_OVERHANG)
         // Untere Bahn: ein bis zwei durchgehende Lücken, nicht im verengenden Endstück
-        var cursor = s0 + 16f
-        val last = s0 + length - DECK_TAPER - 8f
+        var cursor = s0 + 45f
+        val last = s0 + length - DECK_TAPER - 12f
         while (cursor < last) {
             val len = 2.2f + random.nextFloat() * 0.8f
             if (random.nextFloat() < 0.8f && cursor + len < last) {
                 lowGaps += Gap(floor(cursor), ceil(cursor + len), -FULL_GAP_HALF_WIDTH, FULL_GAP_HALF_WIDTH, full = true)
             }
-            cursor += len + 18f + random.nextFloat() * 8f
+            cursor += len + 32f + random.nextFloat() * 12f
         }
         // Coins unten: lohnt sich, sich fallen zu lassen
         var cs = s0 + 8f
@@ -446,7 +447,7 @@ class Track(private val random: Random) {
         forkStage = 1
         val h = forkHalfWidth(forkLanes)
         // 1. Die Strecke wird breiter
-        startPiece(20f, 0f, 0f, false, -h, h, 0f, d, FORK_EDGE_RATE, withCoins = false)
+        startPiece(40f, 0f, 0f, false, -h, h, 0f, d, FORK_EDGE_RATE, withCoins = false)
     }
 
     private fun nextForkStage(d: Float) {
@@ -454,9 +455,9 @@ class Track(private val random: Random) {
         if (forkStage == 1) {
             forkStage = 2
             // 2. Mehrere Spuren mit Lücken dazwischen. Nur eine Spur führt weiter, die anderen enden im Leeren.
-            val length = 45f
+            val length = 85f
             startPiece(length, 0f, 0f, false, -h, h, 0f, d, FORK_EDGE_RATE, withCoins = false)
-            val cut = gs + 28f
+            val cut = gs + 55f
             for (i in 0 until forkLanes - 1) {
                 val c = laneCenter(i, forkLanes)
                 gaps += Gap(gs, gs + length, c + LANE_WIDTH / 2f, c + LANE_WIDTH / 2f + VOID_WIDTH)
@@ -480,16 +481,16 @@ class Track(private val random: Random) {
     }
 
     private fun placeGaps(from: Float, to: Float, chance: Float, d: Float) {
-        var s = from + 12f
+        var s = from + 22f
         while (true) {
             val len = 2f + random.nextFloat() + d * 0.4f
-            if (s + len > to - 8f) break
+            if (s + len > to - 14f) break
             if (random.nextFloat() < chance) addGap(s, s + len)
-            val spacing = 12f + random.nextFloat() * 9f - d * 3f
+            val spacing = 26f + random.nextFloat() * 16f - d * 4f
             // Im längeren Zwischenstück ab und zu ein Hindernis, weit genug hinter der Landung eines Sprungs
-            if (spacing >= 17f && s + len + spacing < to - 4f && random.nextFloat() < 0.6f + d * 0.3f) {
-                // mindestens 9 m hinter der Lücke und 7 m vor der nächsten
-                addObstacle(s + len + 9f + random.nextFloat() * (spacing - 16f))
+            if (spacing >= 32f && s + len + spacing < to - 8f && random.nextFloat() < 0.7f + d * 0.3f) {
+                // mindestens 12 m hinter der Lücke und 12 m vor der nächsten
+                addObstacle(s + len + 12f + random.nextFloat() * (spacing - 24f))
             }
             s += len + spacing
         }
@@ -546,10 +547,10 @@ class Track(private val random: Random) {
         private const val BANK_RATE = 0.05f
         private const val NORMAL_EDGE_RATE = 0.08f
         private const val FORK_EDGE_RATE = 0.15f
-        private const val CLOSE_LENGTH = 25f
-        private const val DECK_LENGTH = 80f
+        private const val CLOSE_LENGTH = 45f
+        private const val DECK_LENGTH = 130f
         private const val DECK_DEPTH = 4f
-        private const val DECK_TAPER = 15f
+        private const val DECK_TAPER = 28f
         private const val DECK_OVERHANG = 2f
         private const val FULL_GAP_HALF_WIDTH = 8f
         const val LANE_WIDTH = 2.0f

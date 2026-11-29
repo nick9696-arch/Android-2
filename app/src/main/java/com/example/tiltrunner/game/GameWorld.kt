@@ -65,6 +65,7 @@ class GameWorld(random: Random = Random.Default) {
         if (gameOver) return
         val d = min(dt, 0.05f) // Aussetzer (z. B. nach Pause) nicht in einen Riesenschritt verwandeln
 
+        val prevS = s
         track.frame(s, f)
         inRondell = f.banked
 
@@ -76,12 +77,13 @@ class GameWorld(random: Random = Random.Default) {
         } else if (inRondell) {
             RONDELL_SPEED
         } else {
-            (MIN_SPEED + (MAX_SPEED - MIN_SPEED) * (throttle + 1f) / 2f) * (1f + difficulty)
+            // Grundtempo ist 70 km/h, Zurücklehnen bremst nicht darunter. Nur nach vorn neigen beschleunigt.
+            MIN_SPEED + (MAX_SPEED - MIN_SPEED) * (1f + difficulty) * max(0f, throttle)
         }
         if (lockedSpeed > 0f) speed = lockedSpeed else speed += (target - speed) * min(1f, d * SPEED_RESPONSE)
         s += speed * d
         // Schneller fahren bringt mehr Punkte
-        points += speed * speed * d / 10f
+        points += speed * speed * d / 40f
         rollAngle += speed * d / BALL_RADIUS
 
         // Seitlich: Neigung beschleunigt, Dämpfung bremst. In Kurven drückt die Fliehkraft nach außen
@@ -128,7 +130,7 @@ class GameWorld(random: Random = Random.Default) {
         }
 
         updateSupportBelow()
-        checkObstacles()
+        checkObstacles(prevS)
         collectCoins()
 
         // Ganz ins Leere gefallen: unter alle Bahnen
@@ -147,19 +149,20 @@ class GameWorld(random: Random = Random.Default) {
     }
 
     /** Kollision mit Hindernissen auf der Hauptbahn. */
-    private fun checkObstacles() {
+    private fun checkObstacles(prevS: Float) {
         if (track.isOnLower(s, groundLevel)) return // unten gibt es keine Hindernisse
         for (o in track.obstacles) {
-            if (abs(o.s - s) > 1.2f) continue
+            // Auch Hindernisse treffen, die zwischen zwei Frames übersprungen würden
+            if (o.s < min(prevS, s) - 1.2f || o.s > max(prevS, s) + 1.2f) continue
             val rel = y - track.mainOffsetAt(o.s) // Höhe über der Bahn des Hindernisses
             val hit = when (o.kind) {
                 ObstacleKind.BLOCK, ObstacleKind.BAR ->
-                    abs(o.s - s) < o.halfLen + BALL_RADIUS * 0.5f &&
+                    o.s + o.halfLen + BALL_RADIUS * 0.5f > min(prevS, s) && o.s - o.halfLen - BALL_RADIUS * 0.5f < max(prevS, s) &&
                         abs(o.u - u) < o.halfW + BALL_RADIUS * 0.8f &&
                         rel < o.height - 0.02f && rel > -1f
                 ObstacleKind.PENDULUM -> {
                     val pu = o.pendulumU(time)
-                    abs(o.s - s) < Obstacle.PENDULUM_RADIUS &&
+                    o.s + Obstacle.PENDULUM_RADIUS > min(prevS, s) && o.s - Obstacle.PENDULUM_RADIUS < max(prevS, s) &&
                         hypot(u - pu, rel + BALL_RADIUS - Obstacle.PENDULUM_HEIGHT) < Obstacle.PENDULUM_RADIUS + BALL_RADIUS
                 }
             }
@@ -208,13 +211,13 @@ class GameWorld(random: Random = Random.Default) {
     }
 
     companion object {
-        const val MIN_SPEED = 5f
-        const val MAX_SPEED = 21f
+        const val MIN_SPEED = 70f / 3.6f // Grundtempo: 70 km/h
+        const val MAX_SPEED = 110f / 3.6f // Höchsttempo ohne Schwierigkeitszuschlag
         const val SPEED_RESPONSE = 6f
-        const val RONDELL_SPEED = 15f
+        const val RONDELL_SPEED = 80f / 3.6f
         const val STEER_ACCEL = 28f
         const val LATERAL_DAMPING = 5.5f
-        const val JUMP_ALLOW_RANGE = 14f
+        const val JUMP_ALLOW_RANGE = 22f
         const val JUMP_BUFFER = 0.3f
         const val JUMP_DISTANCE = 9f
         const val JUMP_HEIGHT = 1.1f

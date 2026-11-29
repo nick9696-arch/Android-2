@@ -8,13 +8,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,7 +39,6 @@ fun MenuScreen(onStart: () -> Unit) {
     val context = LocalContext.current
     val settings = remember { Settings(context) }
     var highScore by remember { mutableIntStateOf(settings.highScore) }
-    var jumpThreshold by remember { mutableFloatStateOf(settings.jumpThreshold) }
 
     // Rekord aktualisieren, wenn man aus dem Spiel zurückkommt
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -63,20 +59,12 @@ fun MenuScreen(onStart: () -> Unit) {
         Text("RUNNER", color = Pink, fontSize = 52.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Black)
         Text("REKORD " + highScore.toString().padStart(6, '0'), color = Neon, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
         Text(
-            "NEIGEN: LENKEN\nNACH VORN: SCHNELLER, ZURUECK: LANGSAMER\n" +
+            "NEIGEN: LENKEN\nGRUNDTEMPO 70 KM/H, NACH VORN NEIGEN: SCHNELLER\n(ZURUECKNEIGEN BREMST NICHT UNTER 70)\n" +
                 "KLEINER RUCK NACH OBEN ODER TIPPEN: SPRINGEN\n(NUR VOR LUECKEN ODER BARRIEREN UEBER DIE GANZE BAHN)\n\n" +
                 "BLOECKE UMFAEHRST DU, PENDELN WEICHST DU AUS.\nFALL AUF DIE UNTERE BAHN: SIE LAEUFT WEITER.\nSAMMLE COINS FUER EXTRA PUNKTE.",
             color = Dim,
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
-        )
-        Text("SPRUNG-EMPFINDLICHKEIT (LINKS = EMPFINDLICHER)", color = Neon, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-        Slider(
-            value = jumpThreshold,
-            onValueChange = { jumpThreshold = it },
-            onValueChangeFinished = { settings.jumpThreshold = jumpThreshold },
-            valueRange = 1.5f..10f,
-            colors = SliderDefaults.colors(thumbColor = Yellow, activeTrackColor = Pink, inactiveTrackColor = Color(0xFF2A2F4A)),
         )
         Button(
             onClick = onStart,
