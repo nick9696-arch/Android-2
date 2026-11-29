@@ -58,7 +58,31 @@ class Frame {
  */
 class SideLane(val s0: Float, val s1: Float, val side: Int)
 
-enum class ObstacleKind { BLOCK, BAR, PENDULUM }
+enum class ObstacleKind { BLOCK, SLIDER, BAR, PENDULUM }
+
+/** Bonus zum Einsammeln: Magnet, Schild, Turbo, doppelte Coins. */
+enum class PowerKind { MAGNET, SHIELD, TURBO, DOUBLE }
+
+class PowerUp(val s: Float, val u: Float, val kind: PowerKind) {
+    var taken = false
+}
+
+/**
+ * Besondere Streckenabschnitte.
+ * TUNNEL: leuchtende Röhre, man kann an der Wand hochfahren, die Schwerkraft zieht zurück zur Mitte.
+ * CRUMBLE: bröckelnde Bahn, die hinter einem wegbricht; wer zu langsam ist, fällt mit.
+ * TILT: Kippbahn, die hin und her schaukelt und die Kugel zur Seite zieht.
+ * RAMP: Sprungschanze, die die Kugel über die folgende Lücke schleudert.
+ * BOOST: Beschleunigungsstreifen.
+ */
+enum class ZoneKind { TUNNEL, CRUMBLE, TILT, RAMP, BOOST }
+
+class Zone(val kind: ZoneKind, val s0: Float, val s1: Float, val phase: Float = 0f) {
+    /** Bröckelnde Bahn: bis zu dieser Stelle ist sie schon weggebrochen. */
+    var front = Float.NEGATIVE_INFINITY
+    var triggered = false
+    var triggerTime = 0f
+}
 
 /**
  * Hindernis auf der oberen Bahn.
@@ -74,9 +98,23 @@ class Obstacle(
     val height: Float,
     val phase: Float = 0f,
 ) {
+    /** Durch einen Schild zerstört? */
+    var smashed = false
+
     /** Seitliche Position der Pendelkugel zur Zeit time. */
     fun pendulumU(time: Float): Float =
         PENDULUM_AMPLITUDE * sin((2.0 * Math.PI * time / PENDULUM_PERIOD).toFloat() + phase)
+
+    /** Seitliche Position eines Schiebeblocks zur Zeit time. */
+    fun sliderU(time: Float): Float =
+        SLIDER_AMPLITUDE * sin((2.0 * Math.PI * time / SLIDER_PERIOD).toFloat() + phase)
+
+    /** Aktuelle seitliche Mitte (bewegliche Hindernisse eingerechnet). */
+    fun currentU(time: Float): Float = when (kind) {
+        ObstacleKind.SLIDER -> sliderU(time)
+        ObstacleKind.PENDULUM -> pendulumU(time)
+        else -> u
+    }
 
     companion object {
         const val PENDULUM_AMPLITUDE = 1.1f
@@ -85,6 +123,8 @@ class Obstacle(
         const val PENDULUM_HEIGHT = 0.75f // Höhe des Kugelmittelpunkts über der Bahn
         const val BLOCK_HEIGHT = 0.9f
         const val BAR_HEIGHT = 0.5f
+        const val SLIDER_AMPLITUDE = 0.9f
+        const val SLIDER_PERIOD = 2.2f
     }
 }
 
@@ -114,8 +154,11 @@ class Deck(
 }
 
 /** Sammelbares Teil. layer 0 = Hauptbahn, 1 = untere Bahn im Doppeldecker; h = Höhe über der Bahn. */
-class Coin(val s: Float, val u: Float, val layer: Int, val h: Float) {
+class Coin(var s: Float, var u: Float, val layer: Int, var h: Float) {
     var taken = false
+
+    /** Wird gerade vom Magneten angezogen. */
+    var attracted = false
 }
 
 /** Eine Abzweigung: von s0 bis s1; nur die Spur mit dem seitlichen Abstand survivorU führt weiter. */
@@ -135,6 +178,8 @@ class Track(private val random: Random) {
     val obstacles = ArrayList<Obstacle>()
     val coins = ArrayList<Coin>()
     val sideLanes = ArrayList<SideLane>()
+    val zones = ArrayList<Zone>()
+    val powerUps = ArrayList<PowerUp>()
     private var droppedBase = 0f // Summe der Tiefen schon verworfener Doppeldecker
     val lowGaps = ArrayList<Gap>() // Lücken in der unteren Bahn
 
@@ -240,6 +285,114 @@ class Track(private val random: Random) {
     fun targetU(s: Float): Float {
         for (f in forks) if (s >= f.s0 && s <= f.s1) return f.survivorU
         return (uMinAt(s) + uMaxAt(s)) / 2f
+    }
+
+    // ------------------------------------------------------------ Besondere Abschnitte
+
+    fun zoneAt(s: Float, kind: ZoneKind): Zone? {
+        for (z in zones) if (z.kind == kind && s >= z.s0 && s <= z.s1) return z
+        return null
+    }
+
+    /** true, wenn (s, u) innerhalb der Bahnbreite liegt (Lücken nicht berücksichtigt). */
+    fun withinEdges(s: Float, u: Float): Boolean =
+        if (zoneAt(s, ZoneKind.TUNNEL) != null) abs(u) <= TUNNEL_LIMIT else u >= uMinAt(s) && u <= uMaxAt(s)
+
+    /** Höhe der Sprungschanze über der Bahn an (s, u). */
+    fun rampHeightAt(s: Float, u: Float): Float {
+        val z = zoneAt(s, ZoneKind.RAMP) ?: return 0f
+        if (u < uMinAt(s) || u > uMaxAt(s)) return 0f
+        return RAMP_HEIGHT * (s - z.s0) / (z.s1 - z.s0)
+    }
+
+    /** Neigung der Kippbahn (wie bank: > 0 = rechts tiefer) zur Zeit time; an den Enden sanft auslaufend. */
+    fun tiltSlopeAt(s: Float, time: Float): Float {
+        val z = zoneAt(s, ZoneKind.TILT) ?: return 0f
+        val edge = (min(s - z.s0, z.s1 - s) / 8f).coerceIn(0f, 1f)
+        return TILT_SLOPE * edge * sin((2.0 * Math.PI * time / TILT_PERIOD).toFloat() + z.phase)
+    }
+
+    /** Wählt für ein gerades Stück manchmal einen besonderen Abschnitt. */
+    private fun pickFeature(): ZoneKind? {
+        if (pieceCount < 3) return null
+        val r = random.nextFloat()
+        return when {
+            r < 0.13f -> ZoneKind.TUNNEL
+            r < 0.26f -> ZoneKind.CRUMBLE
+            r < 0.39f -> ZoneKind.TILT
+            r < 0.54f -> ZoneKind.RAMP
+            else -> null
+        }
+    }
+
+    private fun addFeature(kind: ZoneKind, start: Float, length: Float) {
+        val s0 = ceil(start + 30f)
+        when (kind) {
+            ZoneKind.TUNNEL -> {
+                val s1 = s0 + 90f
+                zones += Zone(ZoneKind.TUNNEL, s0, s1)
+                // Coins in einer Spirale an den Wänden
+                var cs = s0 + 6f
+                while (cs < s1 - 6f) {
+                    coins += Coin(cs, 3.0f * sin((cs - s0) * 0.08f), 0, 0.45f)
+                    cs += 2.2f
+                }
+            }
+            ZoneKind.CRUMBLE -> {
+                // Bei Grundtempo holt einen das Wegbrechen nach etwa 80 m ein: nur wer Gas gibt, kommt durch
+                val s1 = s0 + 100f
+                zones += Zone(ZoneKind.CRUMBLE, s0, s1)
+                var cs = s0 + 6f
+                while (cs < s1 - 4f) {
+                    coins += Coin(cs, 0f, 0, 0.45f)
+                    cs += 3f
+                }
+            }
+            ZoneKind.TILT -> {
+                zones += Zone(ZoneKind.TILT, s0, s0 + 80f, phase = random.nextFloat() * 6.2831855f)
+            }
+            ZoneKind.RAMP -> {
+                val s1 = s0 + RAMP_LENGTH
+                zones += Zone(ZoneKind.RAMP, s0, s1)
+                // Lücke direkt hinter der Schanze: ohne Schanze kommt man nicht hinüber
+                gaps += Gap(ceil(s1 + 2f), ceil(s1 + 16f), -FULL_GAP_HALF_WIDTH, FULL_GAP_HALF_WIDTH, full = true)
+                // Coin-Bogen auf der Flugbahn bei Grundtempo
+                val v = 110f / 3.6f
+                var t = 0.08f
+                while (t < 1.15f) {
+                    val h = RAMP_HEIGHT + RAMP_LAUNCH * t - 0.5f * RAMP_GRAVITY * t * t
+                    if (h > 0.4f) coins += Coin(s1 + v * t, 0f, 0, h)
+                    t += 0.1f
+                }
+            }
+            ZoneKind.BOOST -> zones += Zone(ZoneKind.BOOST, s0, s0 + 4f)
+        }
+    }
+
+    /** Ab und zu ein Bonus und ein Beschleunigungsstreifen auf normalen Stücken. */
+    private fun placeExtras(from: Float, to: Float, straight: Boolean) {
+        if (random.nextFloat() < POWER_CHANCE) {
+            for (attempt in 0 until 6) {
+                val sP = floor(from + 20f + random.nextFloat() * (to - from - 40f))
+                val uP = (random.nextInt(3) - 1) * 0.8f
+                val clear = gaps.none { sP > it.s0 - 8f && sP < it.s1 + 8f } &&
+                    obstacles.none { abs(it.s - sP) < 10f } && coins.none { abs(it.s - sP) < 1.5f }
+                if (clear) {
+                    powerUps += PowerUp(sP, uP, PowerKind.values()[random.nextInt(PowerKind.values().size)])
+                    break
+                }
+            }
+        }
+        if (straight && random.nextFloat() < BOOST_CHANCE) {
+            for (attempt in 0 until 6) {
+                val sB = floor(from + 15f + random.nextFloat() * (to - from - 40f))
+                val clear = gaps.none { sB > it.s0 - 6f && sB < it.s1 + 25f } && obstacles.none { abs(it.s - sB) < 25f }
+                if (clear) {
+                    zones += Zone(ZoneKind.BOOST, sB, sB + 4f)
+                    break
+                }
+            }
+        }
     }
 
     // ------------------------------------------------------------ Seitenbahn
@@ -366,7 +519,11 @@ class Track(private val random: Random) {
 
     /** true, wenn an der Stelle (s, u) Boden ist (innerhalb der Breite und nicht in einer Lücke). */
     fun isSolid(s: Float, u: Float): Boolean {
+        // In der Röhre trägt auch die Wand
+        if (zoneAt(s, ZoneKind.TUNNEL) != null) return abs(u) <= TUNNEL_LIMIT
         if (u < uMinAt(s) || u > uMaxAt(s)) return false
+        val crumble = zoneAt(s, ZoneKind.CRUMBLE)
+        if (crumble != null && s < crumble.front) return false
         for (g in gaps) {
             if (s >= g.s0 && s <= g.s1 && u >= g.u0 && u <= g.u1) return false
         }
@@ -394,6 +551,8 @@ class Track(private val random: Random) {
         decks.removeAll(old.toSet())
         coins.removeAll { it.s < s - KEEP_BEHIND }
         sideLanes.removeAll { it.s1 < s - KEEP_BEHIND }
+        zones.removeAll { it.s1 < s - KEEP_BEHIND }
+        powerUps.removeAll { it.s < s - KEEP_BEHIND }
         obstacles.removeAll { it.s < s - KEEP_BEHIND }
         lowGaps.removeAll { it.s1 < s - KEEP_BEHIND }
     }
@@ -452,11 +611,19 @@ class Track(private val random: Random) {
             pieceCount >= 3 && pieceCount - lastForkPiece >= 3 && pieceCount - lastDeckPiece >= 2 &&
                 random.nextFloat() < 0.4f -> deckPiece(d)
             random.nextFloat() < 0.4f -> {
-                val length = 80f + random.nextFloat() * 80f
                 val start = gs
-                normalPiece(length, 0f, -0.07f + random.nextFloat() * 0.12f, 1f, d)
-                // Oft läuft neben der Bahn eine tiefere Seitenbahn mit: runterrollen oder wieder hochspringen
-                if (pieceCount - lastForkPiece >= 3 && random.nextFloat() < 0.6f) addSideLane(start, length)
+                val feature = pickFeature()
+                if (feature != null) {
+                    // Besonderer Abschnitt auf einem geraden, ebenen Stück ohne Lücken und Hindernisse
+                    val length = 170f + random.nextFloat() * 30f
+                    startPiece(length, 0f, 0f, false, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, 0f, d, NORMAL_EDGE_RATE, withCoins = false)
+                    addFeature(feature, start, length)
+                } else {
+                    val length = 80f + random.nextFloat() * 80f
+                    normalPiece(length, 0f, -0.07f + random.nextFloat() * 0.12f, 1f, d)
+                    // Oft läuft neben der Bahn eine tiefere Seitenbahn mit: runterrollen oder wieder hochspringen
+                    if (pieceCount - lastForkPiece >= 3 && random.nextFloat() < 0.6f) addSideLane(start, length)
+                }
             }
             else -> {
                 val sign = if (random.nextBoolean()) 1f else -1f
@@ -522,6 +689,7 @@ class Track(private val random: Random) {
         pieceEdgeRate = edgeRate
         if (gapChance > 0f) placeGaps(gs, gs + length, gapChance, d)
         if (withCoins) placeCoins(gs, gs + length)
+        if (withCoins && gapChance > 0f && !banked) placeExtras(gs, gs + length, curvature == 0f)
     }
 
     // ------------------------------------------------------------ Doppeldecker
@@ -678,11 +846,14 @@ class Track(private val random: Random) {
         val sPos = floor(at)
         val r = random.nextFloat()
         obstacles += when {
-            r < 0.45f -> {
+            r < 0.32f -> {
                 val u = -1.0f + random.nextFloat() * 2f
                 Obstacle(ObstacleKind.BLOCK, sPos, u, 0.5f, 0.5f, Obstacle.BLOCK_HEIGHT)
             }
-            r < 0.7f -> Obstacle(ObstacleKind.BAR, sPos, 0f, FULL_GAP_HALF_WIDTH, 0.3f, Obstacle.BAR_HEIGHT)
+            r < 0.52f -> Obstacle(
+                ObstacleKind.SLIDER, sPos, 0f, 0.5f, 0.5f, Obstacle.BLOCK_HEIGHT, phase = random.nextFloat() * 6.2831855f,
+            )
+            r < 0.74f -> Obstacle(ObstacleKind.BAR, sPos, 0f, FULL_GAP_HALF_WIDTH, 0.3f, Obstacle.BAR_HEIGHT)
             else -> Obstacle(
                 ObstacleKind.PENDULUM, sPos, 0f, Obstacle.PENDULUM_AMPLITUDE, Obstacle.PENDULUM_RADIUS,
                 Obstacle.PENDULUM_HEIGHT, phase = random.nextFloat() * 6.2831855f,
@@ -725,6 +896,19 @@ class Track(private val random: Random) {
         const val SIDE_GAP = 0.3f
         const val SIDE_WIDTH = 2.4f
         const val SIDE_COIN_SPACING = 1.8f
+        const val TUNNEL_RADIUS = 2.4f
+        const val TUNNEL_LIMIT = 5.3f // seitliche Reichweite in der Röhre (etwa 125 Grad die Wand hinauf)
+        const val RAMP_LENGTH = 8f
+        const val RAMP_HEIGHT = 1.0f
+        const val RAMP_LAUNCH = 9f
+        const val RAMP_GRAVITY = 16f
+        const val TILT_SLOPE = 0.38f
+        const val TILT_PERIOD = 3.2f
+        const val CRUMBLE_SPEED = 36f // so schnell bricht die bröckelnde Bahn hinter einem weg (130 km/h)
+        const val CRUMBLE_LAG = 14f // so weit hinter der Kugel beginnt sie
+        const val BOOST_KICK = 10f
+        const val POWER_CHANCE = 0.35f
+        const val BOOST_CHANCE = 0.4f
         const val KEEP_BEHIND = 40f
 
         private const val CURV_RATE = 0.02f

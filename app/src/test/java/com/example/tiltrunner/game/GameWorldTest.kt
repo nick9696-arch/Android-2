@@ -28,9 +28,14 @@ class GameWorldTest {
      * Einfacher Autopilot: hält die Spur (inklusive Ausgleich der Fliehkraft), weicht Teil-Lücken aus
      * und springt vor jeder durchgehenden Lücke.
      */
-    private fun pilot(w: GameWorld, jumping: Boolean = true, throttle: Float = -1f): GameInput {
+    private fun pilot(w: GameWorld, jumping: Boolean = true, throttle: Float = -1f, crumbleBoost: Boolean = true): GameInput {
         w.track.frame(w.s, frame)
-        val centrifugal = frame.curvature * w.speed * w.speed * (if (frame.banked) GameWorld.BANK_RELIEF else 1f)
+        val centrifugal = frame.curvature * w.speed * w.speed * (if (frame.banked) GameWorld.BANK_RELIEF else 1f) *
+            (if (w.turboTime > 0f) GameWorld.TURBO_GRIP else 1f) -
+            (if (w.grounded) w.track.tiltSlopeAt(w.s, w.time) * GameWorld.TILT_PULL else 0f)
+        // Vor und auf der bröckelnden Bahn Vollgas, sonst bricht sie unter einem weg
+        val crumbleAhead = w.track.zones.any { it.kind == ZoneKind.CRUMBLE && w.s > it.s0 - 40f && w.s < it.s1 }
+        val throttleNow = if (crumbleAhead && crumbleBoost) 1f else throttle
 
         // Zielspur: in Abzweigungen die weiterführende Spur, auf einer unteren Diagonalbahn deren Mitte, sonst die Mitte
         var target = w.track.targetU(w.s + 4f)
@@ -72,9 +77,9 @@ class GameWorldTest {
                     val rightRoom = hi - (ob.u + ob.halfW)
                     target = pickSide(w.u, leftRoom, rightRoom, (lo + ob.u - ob.halfW) / 2f, (ob.u + ob.halfW + hi) / 2f)
                 }
-                ObstacleKind.PENDULUM -> {
-                    // Auf die Seite, auf der die Pendelkugel bei der Ankunft nicht ist
-                    val pu = ob.pendulumU(w.time + (ob.s - w.s) / w.speed)
+                ObstacleKind.PENDULUM, ObstacleKind.SLIDER -> {
+                    // Auf die Seite, auf der Pendel oder Schiebeblock bei der Ankunft nicht ist
+                    val pu = ob.currentU(w.time + (ob.s - w.s) / w.speed)
                     target = if (pu >= 0f) -1.2f else 1.2f
                 }
                 ObstacleKind.BAR -> barAhead = ob.s - w.s in 0f..2.5f
@@ -92,7 +97,7 @@ class GameWorldTest {
         val level = if (w.track.isOnLower(w.s, w.groundLevel)) w.track.lowGaps else w.track.gaps
         val next = level.filter { it.full && it.s1 > w.s }.minByOrNull { it.s0 }
         val jump = jumping && ((next != null && next.s0 - w.s in 0f..2.5f) || barAhead)
-        return GameInput(steer = steer, throttle = throttle, jump = jump)
+        return GameInput(steer = steer, throttle = throttleNow, jump = jump)
     }
 
     private fun run(w: GameWorld, seconds: Float, input: (GameWorld) -> GameInput) {
@@ -218,7 +223,7 @@ class GameWorldTest {
     @Test
     fun driftingIntoABlockIsFatal() {
         var tested = 0
-        for (seed in 1..10) {
+        for (seed in 1..40) {
             val w = GameWorld(Random(seed))
             w.track.ensure(3000f)
             // Block, vor dem 35 m lang keine Lücke und kein anderes Hindernis liegt
@@ -428,6 +433,7 @@ class GameWorldTest {
             val w = GameWorld(Random(seed))
             w.track.ensure(2000f)
             val gap = w.track.gaps.firstOrNull { it.full && it.s0 < 900f } ?: continue
+            w.track.powerUps.clear() // im Turbo schwebt man absichtlich über Lücken
             // Mit Höchsttempo ohne zu springen auf die Lücke zufahren
             var time = 0f
             while (w.s < gap.s1 + 2f && !w.gameOver && time < 200f) {
@@ -615,6 +621,208 @@ class GameWorldTest {
             tested++
         }
         assertTrue("Keine Seitenbahn getestet", tested > 0)
+    }
+
+    // ------------------------------------------------------------ Boni und neue Abschnitte
+
+    /** Sucht über mehrere Zufallswerte eine Welt mit einem passenden Abschnitt. */
+    private fun worldWithZone(kind: ZoneKind, maxS: Float = 2500f): Pair<GameWorld, Zone>? {
+        for (seed in 1..60) {
+            val w = GameWorld(Random(seed))
+            w.track.ensure(maxS + 300f)
+            val z = w.track.zones.firstOrNull { it.kind == kind && it.s0 < maxS && it.s0 > 60f } ?: continue
+            return Pair(w, z)
+        }
+        return null
+    }
+
+    private fun driveTo(w: GameWorld, sTarget: Float, crumbleBoost: Boolean = true): Boolean {
+        var time = 0f
+        while (w.s < sTarget && !w.gameOver && time < 600f) {
+            w.update(1f / 60f, pilot(w, crumbleBoost = crumbleBoost)); time += 1f / 60f
+        }
+        return !w.gameOver
+    }
+
+    @Test
+    fun allPowerUpsAndZonesExist() {
+        val powers = HashSet<PowerKind>()
+        val zones = HashSet<ZoneKind>()
+        val obstacles = HashSet<ObstacleKind>()
+        for (seed in 1..20) {
+            val t = Track(Random(seed))
+            t.ensure(5000f)
+            t.powerUps.forEach { powers += it.kind }
+            t.zones.forEach { zones += it.kind }
+            t.obstacles.forEach { obstacles += it.kind }
+        }
+        assertTrue("Boni fehlen: $powers", powers.size == PowerKind.values().size)
+        assertTrue("Abschnitte fehlen: $zones", zones.size == ZoneKind.values().size)
+        assertTrue("Schiebeblock fehlt", ObstacleKind.SLIDER in obstacles)
+    }
+
+    @Test
+    fun slidersMoveSideways() {
+        val o = Obstacle(ObstacleKind.SLIDER, 100f, 0f, 0.5f, 0.5f, 0.9f, phase = 0f)
+        assertTrue(kotlin.math.abs(o.currentU(0f) - o.currentU(Obstacle.SLIDER_PERIOD / 4f)) > 0.8f)
+    }
+
+    @Test
+    fun turboFloatsOverGaps() {
+        var tested = 0
+        for (seed in 1..20) {
+            val w = GameWorld(Random(seed))
+            w.track.ensure(2000f)
+            w.track.powerUps.clear()
+            val gap = w.track.gaps.firstOrNull { it.full && it.s0 > 200f && it.s0 < 1500f } ?: continue
+            if (!driveTo(w, gap.s0 - 40f)) continue
+            w.activatePower(PowerKind.TURBO)
+            while (w.s < gap.s1 + 3f && !w.gameOver) w.update(1f / 60f, pilot(w, jumping = false))
+            assertFalse("Seed $seed: im Turbo in die Lücke gefallen", w.gameOver)
+            assertTrue("Seed $seed: im Turbo abgesackt (y=${w.y})", w.y > w.track.mainOffsetAt(w.s) - 0.3f)
+            tested++
+        }
+        assertTrue("Keine Lücke getestet", tested > 0)
+    }
+
+    @Test
+    fun shieldAbsorbsOneHit() {
+        var tested = 0
+        for (seed in 1..40) {
+            val w = GameWorld(Random(seed))
+            w.track.ensure(2000f)
+            w.track.powerUps.clear()
+            val block = w.track.obstacles.firstOrNull { b ->
+                b.kind == ObstacleKind.BLOCK && b.s < 1500f &&
+                    w.track.gaps.none { it.s1 > b.s - 32f && it.s0 < b.s + 3f } &&
+                    w.track.obstacles.none { it !== b && it.s > b.s - 32f && it.s < b.s + 3f } &&
+                    w.track.forks.none { it.s1 > b.s - 40f && it.s0 < b.s + 5f }
+            } ?: continue
+            if (!driveTo(w, block.s - 30f)) continue
+            w.activatePower(PowerKind.SHIELD)
+            while (w.s < block.s + 2f && !w.gameOver) {
+                w.track.frame(w.s, frame)
+                val cent = frame.curvature * w.speed * w.speed
+                w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent + (block.u - w.u) * 20f) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+            }
+            assertFalse("Seed $seed: trotz Schild gestorben", w.gameOver)
+            assertTrue("Seed $seed: Schild nicht verbraucht", !w.hasShield && block.smashed && w.shieldBreaks == 1)
+            tested++
+            if (tested >= 3) break
+        }
+        assertTrue("Kein Block gefunden", tested > 0)
+    }
+
+    @Test
+    fun magnetPullsCoinsFromTheSide() {
+        var tested = 0
+        for (seed in 1..30) {
+            val w = GameWorld(Random(seed))
+            w.track.ensure(1500f)
+            w.track.powerUps.clear()
+            // Coin-Reihe am Rand, vor der es ruhig ist
+            val coin = w.track.coins.firstOrNull { c ->
+                c.layer == 0 && c.h < 0.6f && kotlin.math.abs(c.u) > 0.5f && c.s > 150f && c.s < 1200f &&
+                    w.track.gaps.none { it.s1 > c.s - 40f && it.s0 < c.s + 5f } &&
+                    w.track.obstacles.none { it.s > c.s - 40f && it.s < c.s + 5f } &&
+                    w.track.zones.none { it.s1 > c.s - 40f && it.s0 < c.s + 5f } &&
+                    w.track.forks.none { it.s1 > c.s - 60f && it.s0 < c.s + 5f }
+            } ?: continue
+            if (!driveTo(w, coin.s - 25f)) continue
+            w.activatePower(PowerKind.MAGNET)
+            // auf der anderen Seite der Bahn vorbeifahren, deutlich außerhalb der normalen Reichweite
+            val side = if (coin.u > 0f) -1.2f else 1.2f
+            while (w.s < coin.s + 3f && !w.gameOver) {
+                w.track.frame(w.s, frame)
+                val cent = frame.curvature * w.speed * w.speed
+                w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent + (side - w.u) * 20f) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+            }
+            if (w.gameOver) continue
+            assertTrue("Seed $seed: Magnet hat den Coin nicht geholt (Abstand ${coin.u - side})", coin.taken)
+            tested++
+            if (tested >= 3) break
+        }
+        assertTrue("Keine Coins getestet", tested > 0)
+    }
+
+    @Test
+    fun doubleCoinsAreWorthTwice() {
+        val w = GameWorld(Random(1))
+        w.activatePower(PowerKind.DOUBLE)
+        assertTrue(w.doubleTime > 0f)
+        w.track.ensure(400f)
+        val coin = w.track.coins.first { it.layer == 0 && it.s > 30f && it.h < 0.6f }
+        val before = w.points
+        driveTo(w, coin.s - 20f)
+        // genau auf den Coin zielen
+        while (w.s < coin.s + 2f && !w.gameOver) {
+            w.update(1f / 60f, GameInput(throttle = -1f, steer = ((coin.u - w.u) * 20f / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+        }
+        assertTrue(coin.taken)
+        assertTrue(w.points - before > GameWorld.COIN_POINTS * 2 - 1)
+    }
+
+    @Test
+    fun crumblingTrackCatchesTheSlowAndSparesTheFast() {
+        val (slow, z1) = worldWithZone(ZoneKind.CRUMBLE) ?: throw AssertionError("Keine bröckelnde Bahn")
+        driveTo(slow, z1.s1 + 10f, crumbleBoost = false)
+        assertTrue("Langsam durch die bröckelnde Bahn sollte scheitern", slow.gameOver)
+        val (fast, z2) = worldWithZone(ZoneKind.CRUMBLE)!!
+        assertTrue("Mit Vollgas sollte man der bröckelnden Bahn davonfahren (s=${fast.s})", driveTo(fast, z2.s1 + 10f))
+    }
+
+    @Test
+    fun tunnelWallsCarryTheBall() {
+        val (w, z) = worldWithZone(ZoneKind.TUNNEL) ?: throw AssertionError("Kein Tunnel")
+        assertTrue(driveTo(w, z.s0 + 5f))
+        // Voll nach rechts lenken: man fährt die Wand hoch, fällt aber nicht hinaus
+        var maxU = 0f
+        while (w.s < z.s0 + 45f && !w.gameOver) {
+            w.update(1f / 60f, GameInput(throttle = -1f, steer = 1f))
+            maxU = maxOf(maxU, w.u)
+        }
+        assertFalse(w.gameOver)
+        assertTrue("Kugel sollte die Wand hinauffahren (u=$maxU)", maxU > 2.5f)
+        // loslassen: die Schwerkraft holt sie zurück
+        while (w.s < z.s1 - 5f && !w.gameOver) w.update(1f / 60f, GameInput(throttle = -1f))
+        assertTrue("Kugel sollte zurück zur Mitte rollen (u=${w.u})", kotlin.math.abs(w.u) < 1.5f)
+        assertTrue(driveTo(w, z.s1 + 20f))
+    }
+
+    @Test
+    fun rampLaunchesOverTheGap() {
+        val (w, z) = worldWithZone(ZoneKind.RAMP) ?: throw AssertionError("Keine Schanze")
+        assertTrue(driveTo(w, z.s0 - 5f))
+        val launchesBefore = w.launches
+        assertTrue("Über die Schanze gestorben", driveTo(w, z.s1 + 40f))
+        assertTrue(w.launches == launchesBefore + 1)
+    }
+
+    @Test
+    fun boostStripGivesSpeed() {
+        val (w, z) = worldWithZone(ZoneKind.BOOST) ?: throw AssertionError("Kein Beschleunigungsstreifen")
+        assertTrue(driveTo(w, z.s0 - 3f))
+        val before = w.boostsTaken
+        while (w.s < z.s1 + 1f && !w.gameOver) {
+            w.track.frame(w.s, frame)
+            val cent = frame.curvature * w.speed * w.speed
+            w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent - 20f * w.u) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+        }
+        assertTrue(w.boostsTaken == before + 1)
+        assertTrue("Kein Tempostoß: ${w.speed}", w.speed > GameWorld.MIN_SPEED + 5f)
+    }
+
+    @Test
+    fun tiltTrackPullsSideways() {
+        val (w, z) = worldWithZone(ZoneKind.TILT) ?: throw AssertionError("Keine Kippbahn")
+        assertTrue(driveTo(w, z.s0 + 10f))
+        // ohne Lenken treibt die Kugel ab
+        var maxDrift = 0f
+        while (w.s < z.s0 + 50f && !w.gameOver) {
+            w.update(1f / 60f, GameInput(throttle = -1f))
+            maxDrift = maxOf(maxDrift, kotlin.math.abs(w.u))
+        }
+        assertTrue("Kippbahn zieht nicht (max u=$maxDrift)", maxDrift > 0.8f)
     }
 
     @Test

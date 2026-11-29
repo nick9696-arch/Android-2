@@ -11,6 +11,9 @@ import com.example.tiltrunner.game.GameInput
 import com.example.tiltrunner.game.GameWorld
 import com.example.tiltrunner.game.Obstacle
 import com.example.tiltrunner.game.ObstacleKind
+import com.example.tiltrunner.game.PowerKind
+import com.example.tiltrunner.game.Zone
+import com.example.tiltrunner.game.ZoneKind
 import com.example.tiltrunner.game.Sample
 import com.example.tiltrunner.game.Track
 import kotlin.math.PI
@@ -56,6 +59,7 @@ class TiltRunnerGame(
     private var rondellBlend = 0f
     private var camLevel = 0f
     private var lowerPass = false
+    private var tiltPass = false // gerade gezeichnetes Stück liegt in einer Kippbahn
     private var layerOff = 0f // Höhenversatz der gerade gezeichneten Bahn
     private var objOff = 0f // Höhenversatz des gerade gezeichneten Hindernisses
     private var animTime = 0f
@@ -63,6 +67,11 @@ class TiltRunnerGame(
     private var lastCoinCount = 0
     private var coinCombo = 0
     private var lastCoinTime = -10f
+    private var lastPowerCount = 0
+    private var lastShieldBreaks = 0
+    private var lastBoosts = 0
+    private var lastLaunches = 0
+    private var lastSmashes = 0
     private val sides = intArrayOf(-1, 1)
     private var activeMatrix: Matrix4 = Matrix4()
     private val hudMatrix = Matrix4()
@@ -169,8 +178,10 @@ class TiltRunnerGame(
         drawGrid()
         drawTrack()
         drawSideLanes()
+        drawZones()
         drawObstacles()
         drawCoins()
+        drawPowerUps()
         drawShadow()
         drawBall()
         gfx.end()
@@ -197,6 +208,11 @@ class TiltRunnerGame(
                     newRecord = false
                     lastCoinCount = 0
                     coinCombo = 0
+                    lastPowerCount = 0
+                    lastShieldBreaks = 0
+                    lastBoosts = 0
+                    lastLaunches = 0
+                    lastSmashes = 0
                     resetHistory()
                     setPhase(Phase.PLAYING)
                 }
@@ -212,6 +228,11 @@ class TiltRunnerGame(
                     lastCoinTime = animTime
                     music.playCoin(coinCombo)
                 }
+                if (world.powerUpsCollected > lastPowerCount) { lastPowerCount = world.powerUpsCollected; music.playPower() }
+                if (world.shieldBreaks > lastShieldBreaks) { lastShieldBreaks = world.shieldBreaks; music.playShieldBreak() }
+                if (world.smashes > lastSmashes) { lastSmashes = world.smashes; music.playShieldBreak() }
+                if (world.boostsTaken > lastBoosts) { lastBoosts = world.boostsTaken; music.playBoost() }
+                if (world.launches > lastLaunches) { lastLaunches = world.launches; music.playLaunch() }
                 if (world.gameOver) {
                     if (world.score > highScore) {
                         highScore = world.score
@@ -401,7 +422,8 @@ class TiltRunnerGame(
 
     // Punkt auf der Strecke: seitlicher Abstand u von der Mitte des Samples, dy über der Oberfläche
     private fun px(sm: Sample, u: Float) = sm.x + sm.rightX * u
-    private fun py(sm: Sample, u: Float, dy: Float) = sm.y - sm.bank * u + dy + layerOff
+    private fun py(sm: Sample, u: Float, dy: Float) =
+        sm.y - (sm.bank + (if (tiltPass) world.track.tiltSlopeAt(sm.s, world.time) else 0f)) * u + dy + layerOff
     private fun pz(sm: Sample, u: Float) = sm.z + sm.rightZ * u
 
     /** Waagerechte Fläche zwischen zwei Samples, von u1 bis u2 (je Sample), in der Höhe dy. */
@@ -477,6 +499,20 @@ class TiltRunnerGame(
         val sMid = (a.s + b.s) / 2f
         if (lower && !t.hasDeckAt(sMid)) return
         layerOff = if (lower) t.lowerOffsetAt(sMid) else t.mainOffsetAt(sMid)
+        tiltPass = !lower && t.zoneAt(sMid, ZoneKind.TILT) != null
+        // Röhre: statt der flachen Bahn die Röhrenwand zeichnen
+        if (!lower && t.zoneAt(sMid, ZoneKind.TUNNEL) != null) {
+            drawTubeSlab(a, b, sMid, dist)
+            return
+        }
+        // Bröckelnde Bahn: weggebrochene Platten fallen nach unten
+        val crumble = if (lower) null else t.zoneAt(sMid, ZoneKind.CRUMBLE)
+        if (crumble != null && sMid < crumble.front) {
+            val tFall = (crumble.front - sMid) / Track.CRUMBLE_SPEED
+            val drop = 0.5f * 22f * tFall * tFall
+            if (drop > 40f) return
+            layerOff -= drop
+        }
         // Grundbahnen dieses Abschnitts (oben eine, unten eine oder zwei Diagonalbahnen), je an a, Mitte und b
         val lanes: Int
         if (lower) {
@@ -523,6 +559,15 @@ class TiltRunnerGame(
         } else if (a.banked) {
             if (band == 0) { baseR = 0.22f; baseG = 0.09f; baseB = 0.24f } else { baseR = 0.18f; baseG = 0.07f; baseB = 0.20f }
             neonR = 1.0f; neonG = 0.25f; neonB = 0.75f
+        } else if (crumble != null) {
+            // Bröckelnde Bahn: rötlich, mit hellen Fugen zwischen den Platten
+            val seam = (sMid % 3f) < 0.55f
+            if (seam) { baseR = 0.45f; baseG = 0.12f; baseB = 0.08f } else if (band == 0) { baseR = 0.26f; baseG = 0.10f; baseB = 0.10f } else { baseR = 0.22f; baseG = 0.08f; baseB = 0.08f }
+            neonR = 1.0f; neonG = 0.3f; neonB = 0.2f
+        } else if (tiltPass) {
+            // Kippbahn: warmes Orange
+            if (band == 0) { baseR = 0.22f; baseG = 0.16f; baseB = 0.10f } else { baseR = 0.18f; baseG = 0.13f; baseB = 0.08f }
+            neonR = 1.0f; neonG = 0.6f; neonB = 0.1f
         } else {
             if (band == 0) { baseR = 0.14f; baseG = 0.16f; baseB = 0.23f } else { baseR = 0.11f; baseG = 0.13f; baseB = 0.19f }
             neonR = 0.10f; neonG = 0.85f; neonB = 1.0f
@@ -641,6 +686,228 @@ class TiltRunnerGame(
         flat(a, u0, u1, b, u0, u1, 0.015f, pr, pg, pb)
     }
 
+    // ------------------------------------------------------------------ Bahnpunkt (Röhre, Kippbahn)
+
+    private var tpX = 0f
+    private var tpY = 0f
+    private var tpZ = 0f
+
+    /**
+     * Punkt auf der Hauptbahn an der Stelle s (Frame f), seitlich u, h über der Oberfläche; level ist die Höhe der
+     * Hauptbahn. In der Röhre liegt der Punkt auf der Röhrenwand, auf der Kippbahn auf der geneigten Fläche.
+     * Ergebnis in tpX, tpY, tpZ.
+     */
+    private fun trackPoint(f: Frame, s: Float, u: Float, h: Float, level: Float) {
+        val t = world.track
+        if (t.zoneAt(s, ZoneKind.TUNNEL) != null) {
+            val r = Track.TUNNEL_RADIUS
+            val th = u / r
+            val st = sin(th)
+            val ct = cos(th)
+            // Wand der Röhre, h in Richtung Röhrenmitte
+            val lateral = r * st - st * h
+            val up = r * (1f - ct) + ct * h
+            tpX = f.x + f.rightX * lateral
+            tpZ = f.z + f.rightZ * lateral
+            tpY = f.y + level + up
+        } else {
+            val bank = f.bank + t.tiltSlopeAt(s, world.time)
+            tpX = f.x + f.rightX * u
+            tpZ = f.z + f.rightZ * u
+            tpY = f.y - bank * u + level + h
+        }
+    }
+
+    /** Ein Stück Röhre: dunkle Wand rundherum, dünne Neon-Längslinien und schmale Ringe. */
+    private fun drawTubeSlab(a: Sample, b: Sample, sMid: Float, dist: Float) {
+        val r = Track.TUNNEL_RADIUS
+        val segs = TUBE_SEGMENTS
+        ensureRoom(segs * 6 + 8 * 6 + segs * 6)
+        // Wand
+        for (k in 0 until segs) {
+            val t0 = (2.0 * PI * k / segs).toFloat() - PI.toFloat()
+            val t1 = (2.0 * PI * (k + 1) / segs).toFloat() - PI.toFloat()
+            val floor = abs((t0 + t1) / 2f) < 0.7f
+            val cr = if (floor) 0.13f else 0.07f
+            val cg = if (floor) 0.13f else 0.05f
+            val cb = if (floor) 0.23f else 0.17f
+            tubeQuad(a, b, 0f, 1f, t0, t1, r, fogged(dist, cr, HOR_R), fogged(dist, cg, HOR_G), fogged(dist, cb, HOR_B))
+        }
+        // Längslinien (etwas nach innen versetzt, damit sie vor der Wand liegen)
+        val lr = fogged(dist, 0.15f, HOR_R); val lg = fogged(dist, 0.85f, HOR_G); val lb = fogged(dist, 1f, HOR_B)
+        for (k in 0 until 8) {
+            val tc = (2.0 * PI * k / 8).toFloat() - PI.toFloat() + 0.2f
+            tubeQuad(a, b, 0f, 1f, tc - 0.025f, tc + 0.025f, r - 0.03f, lr, lg, lb)
+        }
+        // Schmaler Ring, wenn eine Ringposition in diesem Stück liegt
+        val ringS = floor(b.s / TUBE_RING_SPACING) * TUBE_RING_SPACING
+        if (ringS >= a.s && ringS < b.s) {
+            val f0 = (ringS - a.s) / (b.s - a.s)
+            val f1 = min(1f, f0 + 0.25f / (b.s - a.s))
+            val rr = fogged(dist, 1f, HOR_R); val rg = fogged(dist, 0.25f, HOR_G); val rb = fogged(dist, 0.75f, HOR_B)
+            for (k in 0 until segs) {
+                val t0 = (2.0 * PI * k / segs).toFloat() - PI.toFloat()
+                val t1 = (2.0 * PI * (k + 1) / segs).toFloat() - PI.toFloat()
+                tubeQuad(a, b, f0, f1, t0, t1, r - 0.03f, rr, rg, rb)
+            }
+        }
+    }
+
+    /** Viereck auf der Röhrenwand zwischen den Anteilen f0..f1 von a nach b und den Winkeln t0..t1. */
+    private fun tubeQuad(a: Sample, b: Sample, f0: Float, f1: Float, t0: Float, t1: Float, r: Float, cr: Float, cg: Float, cb: Float) {
+        val la0 = r * sin(t0); val ua0 = Track.TUNNEL_RADIUS - r * cos(t0)
+        val la1 = r * sin(t1); val ua1 = Track.TUNNEL_RADIUS - r * cos(t1)
+        fun lx(fr: Float, l: Float) = a.x + (b.x - a.x) * fr + (a.rightX + (b.rightX - a.rightX) * fr) * l
+        fun lz(fr: Float, l: Float) = a.z + (b.z - a.z) * fr + (a.rightZ + (b.rightZ - a.rightZ) * fr) * l
+        fun ly(fr: Float, up: Float) = a.y + (b.y - a.y) * fr + layerOff + up
+        quad(
+            lx(f0, la0), ly(f0, ua0), lz(f0, la0),
+            lx(f0, la1), ly(f0, ua1), lz(f0, la1),
+            lx(f1, la1), ly(f1, ua1), lz(f1, la1),
+            lx(f1, la0), ly(f1, ua0), lz(f1, la0),
+            cr, cg, cb,
+        )
+    }
+
+    // ------------------------------------------------------------------ Zeichnen: Schanze, Beschleunigungsstreifen
+
+    private val zoneFrameA = Frame()
+    private val zoneFrameB = Frame()
+
+    private fun drawZones() {
+        val t = world.track
+        for (z in t.zones) {
+            val dist = z.s0 - world.s
+            if (z.s1 < world.s - VIEW_BEHIND || dist > VIEW_AHEAD) continue
+            when (z.kind) {
+                ZoneKind.RAMP -> drawRamp(z, max(dist, 0f))
+                ZoneKind.BOOST -> drawBoost(z, max(dist, 0f))
+                else -> Unit
+            }
+        }
+    }
+
+    private fun drawRamp(z: Zone, dist: Float) {
+        val t = world.track
+        val fa = zoneFrameA
+        val fb = zoneFrameB
+        val level = t.mainOffsetAt(z.s0)
+        val steps = 4
+        for (i in 0 until steps) {
+            val s0 = z.s0 + (z.s1 - z.s0) * i / steps
+            val s1 = z.s0 + (z.s1 - z.s0) * (i + 1) / steps
+            t.frame(s0, fa)
+            t.frame(s1, fb)
+            val h0 = Track.RAMP_HEIGHT * i / steps
+            val h1 = Track.RAMP_HEIGHT * (i + 1) / steps
+            val pink = i % 2 == 0
+            val tr = fogged(dist, if (pink) 1f else 0.15f, HOR_R)
+            val tg = fogged(dist, if (pink) 0.25f else 0.85f, HOR_G)
+            val tb = fogged(dist, if (pink) 0.75f else 1f, HOR_B)
+            val l0 = fa.uMin; val r0 = fa.uMax; val l1 = fb.uMin; val r1 = fb.uMax
+            // geneigte Oberseite
+            quad(
+                fa.x + fa.rightX * l0, fa.y + level + h0 + 0.01f, fa.z + fa.rightZ * l0,
+                fa.x + fa.rightX * r0, fa.y + level + h0 + 0.01f, fa.z + fa.rightZ * r0,
+                fb.x + fb.rightX * r1, fb.y + level + h1 + 0.01f, fb.z + fb.rightZ * r1,
+                fb.x + fb.rightX * l1, fb.y + level + h1 + 0.01f, fb.z + fb.rightZ * l1,
+                tr, tg, tb,
+            )
+            // Seitenwände
+            val sr = fogged(dist, 0.3f, HOR_R); val sg = fogged(dist, 0.1f, HOR_G); val sb = fogged(dist, 0.35f, HOR_B)
+            for (side in sides) {
+                val ua = if (side < 0) l0 else r0
+                val ub = if (side < 0) l1 else r1
+                quad(
+                    fa.x + fa.rightX * ua, fa.y + level, fa.z + fa.rightZ * ua,
+                    fa.x + fa.rightX * ua, fa.y + level + h0, fa.z + fa.rightZ * ua,
+                    fb.x + fb.rightX * ub, fb.y + level + h1, fb.z + fb.rightZ * ub,
+                    fb.x + fb.rightX * ub, fb.y + level, fb.z + fb.rightZ * ub,
+                    sr, sg, sb,
+                )
+            }
+        }
+        // Abschlusskante oben
+        t.frame(z.s1, fb)
+        val er = fogged(dist, 1f, HOR_R); val eg = fogged(dist, 0.9f, HOR_G); val eb = fogged(dist, 0.3f, HOR_B)
+        quad(
+            fb.x + fb.rightX * fb.uMin, fb.y + level, fb.z + fb.rightZ * fb.uMin,
+            fb.x + fb.rightX * fb.uMin, fb.y + level + Track.RAMP_HEIGHT, fb.z + fb.rightZ * fb.uMin,
+            fb.x + fb.rightX * fb.uMax, fb.y + level + Track.RAMP_HEIGHT, fb.z + fb.rightZ * fb.uMax,
+            fb.x + fb.rightX * fb.uMax, fb.y + level, fb.z + fb.rightZ * fb.uMax,
+            er * 0.5f, eg * 0.5f, eb * 0.5f,
+        )
+    }
+
+    /** Beschleunigungsstreifen: drei pulsierende Pfeile auf der Bahn. */
+    private fun drawBoost(z: Zone, dist: Float) {
+        val t = world.track
+        val f = zoneFrameA
+        val level = t.mainOffsetAt(z.s0)
+        objOff = level
+        for (i in 0..2) {
+            val sc = z.s0 + 0.6f + i * 1.3f
+            t.frame(sc, f)
+            val pulse = 0.6f + 0.4f * sin(animTime * 10f - i * 1.4f)
+            val cr = fogged(dist, 1f * pulse, HOR_R); val cg = fogged(dist, 0.9f * pulse, HOR_G); val cb = fogged(dist, 0.2f * pulse, HOR_B)
+            for (side in sides) {
+                // ein Arm des Pfeils ">" (zeigt in Fahrtrichtung)
+                val u0 = side * 1.25f
+                quadO(
+                    f, u0, -0.75f, 0.02f, u0 + side * 0.0f, -0.35f, 0.02f, 0f, 0.4f, 0.02f, 0f, 0.0f, 0.02f,
+                    cr, cg, cb,
+                )
+            }
+        }
+        objOff = 0f
+    }
+
+    // ------------------------------------------------------------------ Zeichnen: Boni
+
+    private fun powerColor(k: PowerKind, out: FloatArray) {
+        when (k) {
+            PowerKind.MAGNET -> { out[0] = 1f; out[1] = 0.25f; out[2] = 0.3f }
+            PowerKind.SHIELD -> { out[0] = 0.25f; out[1] = 0.85f; out[2] = 1f }
+            PowerKind.TURBO -> { out[0] = 1f; out[1] = 0.55f; out[2] = 0.1f }
+            PowerKind.DOUBLE -> { out[0] = 0.45f; out[1] = 1f; out[2] = 0.35f }
+        }
+    }
+
+    private val pc = FloatArray(3)
+
+    /** Boni: schwebende, sich drehende Kristalle in der Farbe des Bonus. */
+    private fun drawPowerUps() {
+        val t = world.track
+        for (p in t.powerUps) {
+            if (p.taken) continue
+            val dist = p.s - world.s
+            if (dist < -5f || dist > 110f) continue
+            val f = obsFrame
+            t.frame(p.s, f)
+            val main = t.mainOffsetAt(p.s)
+            trackPoint(f, p.s, p.u, GameWorld.POWER_HEIGHT + sin(animTime * 2.5f + p.s) * 0.08f, main)
+            powerColor(p.kind, pc)
+            val a = animTime * 2f + p.s
+            val ca = cos(a); val sa = sin(a)
+            // Achsen des Kristalls: gedreht um die Hochachse
+            val ax = f.rightX * ca + f.dirX * sa; val az = f.rightZ * ca + f.dirZ * sa
+            val bx = -f.rightX * sa + f.dirX * ca; val bz = -f.rightZ * sa + f.dirZ * ca
+            val r = 0.5f; val hgt = 0.7f
+            ensureRoom(24)
+            for (q in 0 until 4) {
+                val (x0, z0) = when (q) { 0 -> Pair(ax, az); 1 -> Pair(bx, bz); 2 -> Pair(-ax, -az); else -> Pair(-bx, -bz) }
+                val (x1, z1) = when (q) { 0 -> Pair(bx, bz); 1 -> Pair(-ax, -az); 2 -> Pair(-bx, -bz); else -> Pair(ax, az) }
+                val shade = 0.65f + 0.35f * ((q + 1) % 2)
+                val cr = fogged(dist, pc[0] * shade, HOR_R); val cg = fogged(dist, pc[1] * shade, HOR_G); val cb = fogged(dist, pc[2] * shade, HOR_B)
+                for (vy in floatArrayOf(hgt, -hgt)) {
+                    vert(tpX, tpY + vy, tpZ, fogged(dist, 1f, HOR_R), fogged(dist, 1f, HOR_G), fogged(dist, 1f, HOR_B))
+                    vert(tpX + x0 * r, tpY, tpZ + z0 * r, cr, cg, cb)
+                    vert(tpX + x1 * r, tpY, tpZ + z1 * r, cr, cg, cb)
+                }
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ Zeichnen: Seitenbahnen
 
     private fun drawSideLanes() {
@@ -729,11 +996,11 @@ class TiltRunnerGame(
         val t = world.track
         for (o in t.obstacles) {
             val dist = o.s - world.s
-            if (dist < -VIEW_BEHIND || dist > VIEW_AHEAD) continue
+            if (o.smashed || dist < -VIEW_BEHIND || dist > VIEW_AHEAD) continue
             t.frame(o.s, obsFrame)
             objOff = t.mainOffsetAt(o.s)
             when (o.kind) {
-                ObstacleKind.BLOCK -> drawBlock(o, dist)
+                ObstacleKind.BLOCK, ObstacleKind.SLIDER -> drawBlock(o, dist)
                 ObstacleKind.BAR -> drawBar(o, dist)
                 ObstacleKind.PENDULUM -> drawPendulum(o, dist)
             }
@@ -756,9 +1023,11 @@ class TiltRunnerGame(
                 1 -> t.lowerOffsetAt(c.s)
                 else -> t.sideOffsetAt(c.s)
             }
-            val cx = f.x + f.rightX * c.u
-            val cz = f.z + f.rightZ * c.u
-            val cy = f.y - f.bank * c.u + off + c.h + sin(animTime * 3f + c.s) * 0.05f
+            val main = t.mainOffsetAt(c.s)
+            trackPoint(f, c.s, c.u, off - main + c.h + sin(animTime * 3f + c.s) * 0.05f, main)
+            val cx = tpX
+            val cz = tpZ
+            val cy = tpY
             // Die Münze steht aufrecht und dreht sich langsam um die Hochachse
             val a = animTime * 2.4f + c.s * 0.6f
             val ax = f.rightX * cos(a) + f.dirX * sin(a)
@@ -845,12 +1114,17 @@ class TiltRunnerGame(
 
     private fun drawBlock(o: Obstacle, dist: Float) {
         val f = obsFrame
+        val uNow = o.currentU(world.time)
         // Würfel in leuchtendem Rosa, passend zu Lückenrändern und Rondell
         val tr = fogged(dist, 1.0f, HOR_R); val tg = fogged(dist, 0.22f, HOR_G); val tb = fogged(dist, 0.72f, HOR_B)
         val sr = fogged(dist, 0.62f, HOR_R); val sg = fogged(dist, 0.10f, HOR_G); val sb = fogged(dist, 0.42f, HOR_B)
-        boxO(f, o.u - o.halfW, o.u + o.halfW, -o.halfLen, o.halfLen, 0f, o.height, tr, tg, tb, sr, sg, sb)
-        // Helle Kante oben
-        boxO(f, o.u - o.halfW * 0.7f, o.u + o.halfW * 0.7f, -o.halfLen * 0.7f, o.halfLen * 0.7f, o.height, o.height + 0.03f,
+        boxO(f, uNow - o.halfW, uNow + o.halfW, -o.halfLen, o.halfLen, 0f, o.height, tr, tg, tb, sr, sg, sb)
+        // Helle Kante oben (beim Schiebeblock ein Pfeilstreifen quer)
+        if (o.kind == ObstacleKind.SLIDER) {
+            boxO(f, uNow - o.halfW * 1.05f, uNow + o.halfW * 1.05f, -0.08f, 0.08f, o.height * 0.45f, o.height * 0.6f,
+                fogged(dist, 1f, HOR_R), fogged(dist, 0.9f, HOR_G), fogged(dist, 0.95f, HOR_B), 1f, 0.9f, 0.95f)
+        }
+        boxO(f, uNow - o.halfW * 0.7f, uNow + o.halfW * 0.7f, -o.halfLen * 0.7f, o.halfLen * 0.7f, o.height, o.height + 0.03f,
             fogged(dist, 1f, HOR_R), fogged(dist, 0.62f, HOR_G), fogged(dist, 0.9f, HOR_B), tr, tg, tb)
     }
 
@@ -905,11 +1179,14 @@ class TiltRunnerGame(
     private fun drawShadow() {
         val support = world.supportBelow
         if (support.isNaN()) return
+        if (world.track.zoneAt(world.s, ZoneKind.TUNNEL) != null) return
         world.track.frame(world.s, ballFrame)
         val bf = ballFrame
-        val cx = bf.x + bf.rightX * world.u
-        val cz = bf.z + bf.rightZ * world.u
-        val cy = bf.y - bf.bank * world.u + support + 0.03f
+        val main = world.track.mainOffsetAt(world.s)
+        trackPoint(bf, world.s, world.u, support - main + 0.03f, main)
+        val cx = tpX
+        val cz = tpZ
+        val cy = tpY
         val radius = BALL_R * (1f - min(max(world.y - support, 0f), 2f) * 0.2f)
         val segs = 16
         ensureRoom(segs * 3)
@@ -925,9 +1202,11 @@ class TiltRunnerGame(
     private fun drawBall() {
         val bf = ballFrame
         world.track.frame(world.s, bf)
-        val cx = bf.x + bf.rightX * world.u
-        val cz = bf.z + bf.rightZ * world.u
-        val cy = bf.y - bf.bank * world.u + world.y + BALL_R
+        val main = world.track.mainOffsetAt(world.s)
+        trackPoint(bf, world.s, world.u, world.y - main + BALL_R, main)
+        val cx = tpX
+        val cz = tpZ
+        val cy = tpY
         val r = BALL_R * (1f - 0.7f * world.deathProgress)
         ballX = cx; ballY = cy; ballZ = cz; ballR = r
         drawSphere(cx, cy, cz, r, bf, world.rollAngle, 0f, 0f, 0f, 0f, 0f, 0f, false, orb = true)
@@ -981,16 +1260,19 @@ class TiltRunnerGame(
         val f = lookFrame
         val alive = 1f - world.deathProgress
         var havePrev = false
-        var pX = 0f; var pY = 0f; var pZ = 0f; var pM = 0f; var pRx = 0f; var pRz = 0f
+        var pX = 0f; var pY = 0f; var pZ = 0f; var pM = 0f; var pRx = 0f; var pRz = 0f; var pTilt = 0f
         for (k in 0 until histCount) {
             val idx = ((histHead - 1 - k) % HISTORY + HISTORY) % HISTORY
             val age = world.s - histS[idx]
-            if (age > TRAIL_LEN) break
-            val m = (age / TRAIL_LEN).coerceIn(0f, 1f)
+            val trailLen = if (world.turboTime > 0f) TRAIL_LEN * 1.7f else TRAIL_LEN
+            if (age > trailLen) break
+            val m = (age / trailLen).coerceIn(0f, 1f)
             t.frame(histS[idx], f)
-            val x = f.x + f.rightX * histU[idx]
-            val z = f.z + f.rightZ * histU[idx]
-            val y = f.y - f.bank * histU[idx] + histY[idx] + TRAIL_LIFT
+            val mainH = t.mainOffsetAt(histS[idx])
+            trackPoint(f, histS[idx], histU[idx], histY[idx] - mainH + TRAIL_LIFT, mainH)
+            val x = tpX
+            val z = tpZ
+            val y = tpY
             if (havePrev) {
                 ensureRoom(30)
                 val fa = (1f - pM).pow(1.6f) * alive
@@ -1007,14 +1289,15 @@ class TiltRunnerGame(
                 vertA(x, y + hB, z, br, bg, bb, 0.45f * fb)
                 vertA(x, y, z, br, bg, bb, 0.08f * fb)
                 // Weicher Lichtschein auf dem Boden zu beiden Seiten der Wand
+                val tiltB = t.tiltSlopeAt(histS[idx], world.time)
                 for (side in sides) {
                     val wa = TRAIL_FLOOR_W * (1f - 0.6f * pM) * side
                     val wb = TRAIL_FLOOR_W * (1f - 0.6f * m) * side
                     vertA(pX, pY, pZ, ar, ag, ab, 0.35f * fa)
-                    vertA(pX + pRx * wa, pY, pZ + pRz * wa, ar, ag, ab, 0f)
-                    vertA(x + f.rightX * wb, y, z + f.rightZ * wb, br, bg, bb, 0f)
+                    vertA(pX + pRx * wa, pY - pTilt * wa, pZ + pRz * wa, ar, ag, ab, 0f)
+                    vertA(x + f.rightX * wb, y - tiltB * wb, z + f.rightZ * wb, br, bg, bb, 0f)
                     vertA(pX, pY, pZ, ar, ag, ab, 0.35f * fa)
-                    vertA(x + f.rightX * wb, y, z + f.rightZ * wb, br, bg, bb, 0f)
+                    vertA(x + f.rightX * wb, y - tiltB * wb, z + f.rightZ * wb, br, bg, bb, 0f)
                     vertA(x, y, z, br, bg, bb, 0.35f * fb)
                 }
                 // Leuchtende Oberkante
@@ -1033,7 +1316,15 @@ class TiltRunnerGame(
                 vertA(x, y, z, br, bg, bb, 0.6f * fb)
             }
             pX = x; pY = y; pZ = z; pM = m; pRx = f.rightX; pRz = f.rightZ
+            pTilt = t.tiltSlopeAt(histS[idx], world.time)
             havePrev = true
+        }
+
+        // Schild (cyan) und Magnet (rot, pulsierend) als leuchtende Ringe um die Kugel
+        if (world.hasShield) glowRing(ballX, ballY, ballZ, ballR * 2.1f, 0.06f, 0.25f, 0.85f, 1f, 0.55f)
+        if (world.magnetTime > 0f) {
+            val pulse = 0.5f + 0.5f * sin(animTime * 8f)
+            glowRing(ballX, ballY, ballZ, ballR * (2.6f + 0.6f * pulse), 0.05f, 1f, 0.25f, 0.3f, 0.35f + 0.3f * pulse)
         }
 
         gfx.end()
@@ -1041,9 +1332,38 @@ class TiltRunnerGame(
         Gdx.gl.glDisable(GL20.GL_BLEND)
     }
 
-    // Farbe der Lichtwand: Neongelb an der Kugel, nach hinten entsättigt (m = 0 an der Kugel, 1 am Ende)
+    /** Leuchtender Ring um einen Punkt, zur Kamera gedreht (additiv). */
+    private fun glowRing(cx: Float, cy: Float, cz: Float, radius: Float, thick: Float, r: Float, g: Float, b: Float, a: Float) {
+        val dir = camera.direction
+        val up = camera.up
+        var rx = dir.y * up.z - dir.z * up.y
+        var ry = dir.z * up.x - dir.x * up.z
+        var rz = dir.x * up.y - dir.y * up.x
+        val rl = sqrt(rx * rx + ry * ry + rz * rz).coerceAtLeast(1e-4f)
+        rx /= rl; ry /= rl; rz /= rl
+        val segs = 28
+        ensureRoom(segs * 6)
+        for (i in 0 until segs) {
+            val a0 = (2.0 * PI * i / segs).toFloat()
+            val a1 = (2.0 * PI * (i + 1) / segs).toFloat()
+            val c0 = cos(a0); val s0 = sin(a0); val c1 = cos(a1); val s1 = sin(a1)
+            val ri = radius - thick
+            val ro = radius + thick
+            fun px(c: Float, s: Float, rr: Float) = cx + (rx * c + up.x * s) * rr
+            fun py(c: Float, s: Float, rr: Float) = cy + (ry * c + up.y * s) * rr
+            fun pz(c: Float, s: Float, rr: Float) = cz + (rz * c + up.z * s) * rr
+            vertA(px(c0, s0, ri), py(c0, s0, ri), pz(c0, s0, ri), r, g, b, a)
+            vertA(px(c0, s0, ro), py(c0, s0, ro), pz(c0, s0, ro), r, g, b, a)
+            vertA(px(c1, s1, ro), py(c1, s1, ro), pz(c1, s1, ro), r, g, b, a)
+            vertA(px(c0, s0, ri), py(c0, s0, ri), pz(c0, s0, ri), r, g, b, a)
+            vertA(px(c1, s1, ro), py(c1, s1, ro), pz(c1, s1, ro), r, g, b, a)
+            vertA(px(c1, s1, ri), py(c1, s1, ri), pz(c1, s1, ri), r, g, b, a)
+        }
+    }
+
+    // Farbe der Lichtwand: Neongelb an der Kugel (im Turbo Orange), nach hinten entsättigt (m = 0 an der Kugel, 1 am Ende)
     private fun trailR(m: Float) = 1.0f + (0.62f - 1.0f) * m
-    private fun trailG(m: Float) = 0.86f + (0.64f - 0.86f) * m
+    private fun trailG(m: Float) = (if (world.turboTime > 0f) 0.5f else 0.86f) + (0.64f - (if (world.turboTime > 0f) 0.5f else 0.86f)) * m
     private fun trailB(m: Float) = 0.12f + (0.86f - 0.12f) * m
 
     /**
@@ -1260,6 +1580,22 @@ class TiltRunnerGame(
             // Coins
             coinIcon(margin + px * 3f, top - 7f * px - 26f * px, px * 3f)
             textL("X " + world.coinCount, margin + px * 9f, top - 7f * px - 29.5f * px, px * 1.3f, 1f, 0.85f, 0.2f)
+            // Bröckelnde Bahn kommt näher: Warnung
+            val crumble = world.track.zones.firstOrNull { it.kind == ZoneKind.CRUMBLE && it.triggered && it.front < it.s1 && world.s < it.s1 + 5f }
+            if (crumble != null && world.s - crumble.front < 22f && blink) {
+                textC("SCHNELLER!", w / 2f, h * 0.30f, px * 2.2f, 1f, 0.3f, 0.2f)
+            }
+            // Aktive Boni unter dem Coin-Zähler
+            var row = 0
+            fun powerLine(label: String, time: Float, r: Float, g: Float, b: Float) {
+                val text = if (time > 0f) label + " " + kotlin.math.ceil(time).toInt() else label
+                textL(text, margin, top - 7f * px - 44f * px - row * 11f * px, px * 1.05f, r, g, b)
+                row++
+            }
+            if (world.turboTime > 0f) powerLine("TURBO", world.turboTime, 1f, 0.55f, 0.1f)
+            if (world.magnetTime > 0f) powerLine("MAGNET", world.magnetTime, 1f, 0.3f, 0.35f)
+            if (world.doubleTime > 0f) powerLine("COINS X2", world.doubleTime, 0.45f, 1f, 0.35f)
+            if (world.hasShield) powerLine("SCHILD", 0f, 0.25f, 0.85f, 1f)
             // Tempo unten rechts
             textR("${(world.speed * 3.6f).toInt()} KM/H", w - margin, h * 0.03f, px * 0.9f, 0.7f, 0.8f, 0.9f)
         } else {
@@ -1351,6 +1687,8 @@ class TiltRunnerGame(
         const val COIN_R = 0.38f
         const val STARS = 220
         const val TRAIL_LEN = 22f // Länge der Lichtwand in Metern
+        const val TUBE_SEGMENTS = 24
+        const val TUBE_RING_SPACING = 4f
         const val TRAIL_H = 0.5f // Höhe der Lichtwand
         const val TRAIL_EDGE = 0.06f
         const val TRAIL_FLOOR_W = 0.28f

@@ -66,6 +66,26 @@ class ChiptuneMusic {
         requests.add(floatArrayOf(KIND_GO, 1f))
     }
 
+    /** Bonus eingesammelt: schneller, heller Lauf nach oben. */
+    fun playPower() {
+        requests.add(floatArrayOf(KIND_POWER, 1f))
+    }
+
+    /** Schild bricht bzw. Hindernis zerschmettert: kurzes Krachen. */
+    fun playShieldBreak() {
+        requests.add(floatArrayOf(KIND_SHIELD, 1f))
+    }
+
+    /** Beschleunigungsstreifen: Rauschen, das nach oben zieht. */
+    fun playBoost() {
+        requests.add(floatArrayOf(KIND_BOOST, 1f))
+    }
+
+    /** Abheben von der Schanze: steigender Ton. */
+    fun playLaunch() {
+        requests.add(floatArrayOf(KIND_LAUNCH, 1f))
+    }
+
     fun start() {
         if (running) return
         running = true
@@ -244,6 +264,26 @@ class ChiptuneMusic {
                     val env = exp(-local * (if (idx < 3) 12f else 4f))
                     out += pulse(f * age, 0.25f) * 0.18f * env * attack
                 }
+                KIND_POWER.toInt() -> {
+                    if (age > 0.45f) { voiceKind[i] = 0; continue }
+                    val idx = (age / 0.05f).toInt().coerceAtMost(POWER_NOTES.size - 1)
+                    val f = POWER_NOTES[idx]
+                    out += pulse(f * age, 0.5f) * 0.16f * exp(-(age - idx * 0.05f) * 10f) * attack
+                }
+                KIND_SHIELD.toInt() -> {
+                    if (age > 0.5f) { voiceKind[i] = 0; continue }
+                    out += noise * exp(-age * 9f) * 0.35f + square(220f * age * (1f - age)) * exp(-age * 8f) * 0.12f
+                }
+                KIND_BOOST.toInt() -> {
+                    if (age > 0.5f) { voiceKind[i] = 0; continue }
+                    val cycles = 300f * age + 900f * age * age
+                    out += (noise * 0.18f + square(cycles) * 0.08f) * exp(-age * 5f) * attack
+                }
+                KIND_LAUNCH.toInt() -> {
+                    if (age > 0.7f) { voiceKind[i] = 0; continue }
+                    val cycles = 200f * age + 700f * age * age
+                    out += pulse(cycles, 0.3f) * 0.14f * (1f - age / 0.7f) * attack
+                }
                 else -> voiceKind[i] = 0
             }
         }
@@ -261,6 +301,13 @@ class ChiptuneMusic {
         const val KIND_COIN = 1f
         const val KIND_DEATH = 2f
         const val KIND_GO = 3f
+        const val KIND_POWER = 4f
+        const val KIND_SHIELD = 5f
+        const val KIND_BOOST = 6f
+        const val KIND_LAUNCH = 7f
+
+        // C6, E6, G6, C7, E7
+        val POWER_NOTES = floatArrayOf(1046.5f, 1318.5f, 1568f, 2093f, 2637f)
 
         // Bass-Grundtöne Am, F, C, G (A2, F2, C3, G2)
         val ROOTS = floatArrayOf(110f, 87.31f, 130.81f, 98f)
