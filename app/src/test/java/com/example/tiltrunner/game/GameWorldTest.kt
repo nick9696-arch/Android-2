@@ -182,6 +182,15 @@ class GameWorldTest {
         }
         assertTrue("Keine Seitenbahnen", lanes > 5)
         assertTrue("Keine Coins auf Seitenbahnen", coins > 0)
+        // Jede Seitenbahn ist durchgehend mit Coins belegt
+        for (seed in 1..5) {
+            val t = Track(Random(seed))
+            t.ensure(3000f)
+            for (l in t.sideLanes.filter { it.s1 < 2800f }) {
+                val n = t.coins.count { it.layer == 2 && it.s >= l.s0 && it.s <= l.s1 }
+                assertTrue("Seed $seed: nur $n Coins auf ${l.s1 - l.s0} m Seitenbahn", n >= ((l.s1 - l.s0) / 2.5f).toInt())
+            }
+        }
     }
 
     @Test

@@ -273,12 +273,12 @@ class Track(private val random: Random) {
         if (s1 - s0 < 20f) return
         val side = if (random.nextBoolean()) 1 else -1
         sideLanes += SideLane(s0, s1, side)
-        // Coins als Lockmittel, mittig auf der Seitenbahn
+        // Die ganze Seitenbahn ist voller Coins: der Anreiz, hinunterzurollen
         val u = side * (BASE_HALF_WIDTH + SIDE_GAP + SIDE_WIDTH / 2f)
-        var cs = s0 + 6f
-        while (cs < s1 - 10f) {
-            if (random.nextFloat() < 0.8f) coinLine(cs, 2, u)
-            cs += 16f + random.nextFloat() * 10f
+        var cs = s0 + 3f
+        while (cs < s1 - 4f) {
+            coins += Coin(cs, u, 2, 0.45f)
+            cs += SIDE_COIN_SPACING
         }
     }
 
@@ -724,6 +724,7 @@ class Track(private val random: Random) {
         const val SIDE_DEPTH = 0.9f
         const val SIDE_GAP = 0.3f
         const val SIDE_WIDTH = 2.4f
+        const val SIDE_COIN_SPACING = 1.8f
         const val KEEP_BEHIND = 40f
 
         private const val CURV_RATE = 0.02f
