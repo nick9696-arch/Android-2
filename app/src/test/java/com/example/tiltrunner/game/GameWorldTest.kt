@@ -9,6 +9,19 @@ class GameWorldTest {
 
     private val frame = Frame()
 
+    /** Wählt die Seite, auf der genug Platz ist (mind. 0,9 m) und die der aktuellen Position am nächsten liegt. */
+    private fun pickSide(u: Float, leftRoom: Float, rightRoom: Float, leftTarget: Float, rightTarget: Float): Float {
+        val leftOk = leftRoom >= 0.9f
+        val rightOk = rightRoom >= 0.9f
+        return when {
+            leftOk && rightOk -> if (kotlin.math.abs(u - leftTarget) <= kotlin.math.abs(u - rightTarget)) leftTarget else rightTarget
+            leftOk -> leftTarget
+            rightOk -> rightTarget
+            leftRoom >= rightRoom -> leftTarget
+            else -> rightTarget
+        }
+    }
+
     /**
      * Einfacher Autopilot: hält die Spur (inklusive Ausgleich der Fliehkraft), weicht Teil-Lücken aus
      * und springt vor jeder durchgehenden Lücke.
@@ -29,13 +42,41 @@ class GameWorldTest {
             val hi = w.track.uMaxAt(partial.s0)
             val leftRoom = partial.u0 - lo
             val rightRoom = hi - partial.u1
-            target = if (leftRoom >= rightRoom) (lo + partial.u0) / 2f else (partial.u1 + hi) / 2f
+            target = pickSide(w.u, leftRoom, rightRoom, (lo + partial.u0) / 2f, (partial.u1 + hi) / 2f)
         }
 
-        val steer = ((centrifugal + 4f * (target - w.u)) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
+        // Hindernis voraus
+        val ob = w.track.obstacles.filter { it.s > w.s - 0.6f && it.s - w.s < 12f }.minByOrNull { it.s }
+        var barAhead = false
+        // Solange eine Teil-Lücke direkt voraus oder unter einem liegt, bleibt man auf der gewählten Seite
+        val gapBlocksLaneChange = w.track.gaps.any { !it.full && it.s1 + 0.5f > w.s && it.s0 - w.s < 3f }
+        if (ob != null && !gapBlocksLaneChange) {
+            val lo = w.track.uMinAt(ob.s)
+            val hi = w.track.uMaxAt(ob.s)
+            when (ob.kind) {
+                ObstacleKind.BLOCK -> if (target in (ob.u - ob.halfW - 0.9f)..(ob.u + ob.halfW + 0.9f)) {
+                    val leftRoom = ob.u - ob.halfW - lo
+                    val rightRoom = hi - (ob.u + ob.halfW)
+                    target = pickSide(w.u, leftRoom, rightRoom, (lo + ob.u - ob.halfW) / 2f, (ob.u + ob.halfW + hi) / 2f)
+                }
+                ObstacleKind.PENDULUM -> {
+                    // Auf die Seite, auf der die Pendelkugel bei der Ankunft nicht ist
+                    val pu = ob.pendulumU(w.time + (ob.s - w.s) / w.speed)
+                    target = if (pu >= 0f) -1.2f else 1.2f
+                }
+                ObstacleKind.BAR -> barAhead = ob.s - w.s in 0f..2.5f
+            }
+        }
+
+        // Nie weiter hinaus als die Bahn in 3 m Entfernung breit ist
+        val reachMin = w.track.uMinAt(w.s + 3f) + 0.5f
+        val reachMax = w.track.uMaxAt(w.s + 3f) - 0.5f
+        if (reachMin < reachMax) target = target.coerceIn(reachMin, reachMax)
+
+        val steer = ((centrifugal + 12f * (target - w.u)) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
         val level = if (w.groundLevel < -0.5f) w.track.lowGaps else w.track.gaps
         val next = level.filter { it.full && it.s1 > w.s }.minByOrNull { it.s0 }
-        val jump = jumping && next != null && next.s0 - w.s in 0f..2.5f
+        val jump = jumping && ((next != null && next.s0 - w.s in 0f..2.5f) || barAhead)
         return GameInput(steer = steer, throttle = throttle, jump = jump)
     }
 
@@ -87,6 +128,66 @@ class GameWorldTest {
                 assertTrue("Seed $seed: nur $room m frei", room >= 0.7f)
             }
         }
+    }
+
+    @Test
+    fun obstaclesExistOfAllKinds() {
+        val kinds = HashSet<ObstacleKind>()
+        for (seed in 1..10) {
+            val t = Track(Random(seed))
+            t.ensure(3000f)
+            t.obstacles.forEach { kinds += it.kind }
+        }
+        assertTrue("Fehlende Hindernisarten: $kinds", kinds.size == ObstacleKind.values().size)
+    }
+
+    @Test
+    fun obstaclesNeverSitInsideOrRightNextToGaps() {
+        for (seed in 1..10) {
+            val t = Track(Random(seed))
+            t.ensure(3000f)
+            for (o in t.obstacles) {
+                assertTrue("Seed $seed: Hindernis bei ${o.s} nahe einer Lücke", t.gaps.none { o.s > it.s0 - 4f && o.s < it.s1 + 4f })
+            }
+        }
+    }
+
+    @Test
+    fun driftingIntoABlockIsFatal() {
+        for (seed in 1..10) {
+            val w = GameWorld(Random(seed))
+            val block = w.track.also { it.ensure(3000f) }.obstacles.firstOrNull { it.kind == ObstacleKind.BLOCK && it.s < 900f } ?: continue
+            // Wie der Autopilot fahren, aber genau auf das Hindernis zielen
+            var time = 0f
+            while (w.s < block.s - 6f && !w.gameOver && time < 400f) {
+                w.update(1f / 60f, pilot(w)); time += 1f / 60f
+            }
+            if (w.gameOver) continue
+            while (w.s < block.s + 2f && !w.gameOver) {
+                val steer = ((block.u - w.u) * 4f / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
+                w.update(1f / 60f, GameInput(throttle = -1f, steer = steer))
+            }
+            assertTrue("Seed $seed: Block nicht getroffen", w.gameOver && w.crashed)
+            return
+        }
+        throw AssertionError("Kein Block gefunden")
+    }
+
+    @Test
+    fun speedStaysFixedDuringAJump() {
+        val w = GameWorld(Random(1))
+        // Kurz vor der ersten durchgehenden Lücke springen, im Sprung Neigung nach hinten (bremsen)
+        val gap = w.track.gaps.first { it.full }
+        while (gap.s0 - w.s > 2f) w.update(1f / 60f, pilot(w, jumping = false, throttle = 1f))
+        w.update(1f / 60f, GameInput(throttle = 1f, jump = true))
+        val jumpSpeed = w.speed
+        repeat(10) { w.update(1f / 60f, GameInput(throttle = -1f)) }
+        assertTrue("Tempo im Sprung geändert: ${w.speed} statt $jumpSpeed", kotlin.math.abs(w.speed - jumpSpeed) < 0.01f)
+        // Nach der Landung geht es wieder
+        while (!w.grounded && !w.gameOver) w.update(1f / 60f, GameInput(throttle = -1f))
+        assertFalse(w.gameOver)
+        repeat(60) { w.update(1f / 60f, pilot(w, throttle = -1f)) }
+        assertTrue(w.speed < jumpSpeed)
     }
 
     @Test

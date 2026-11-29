@@ -56,8 +56,9 @@ fun MenuScreen(onStart: () -> Unit) {
                 "Diese Haltung ist \"geradeaus\".\n\n" +
                 "Links/rechts neigen: lenken\n" +
                 "Nach vorn neigen: schneller, zurück: langsamer\n" +
-                "Ruck nach oben: springen (nur vor Lücken, die die ganze Bahn unterbrechen)\n\n" +
+                "Kleiner Ruck nach oben: springen (nur vor Lücken oder Barrieren über die ganze Bahn)\n\n" +
                 "In Kurven drückt die Fliehkraft nach außen: Je schneller, desto stärker musst du gegenneigen.\n\n" +
+                "Blöcke umfährst du, über niedrige Barrieren springst du, Pendeln weichst du auf der freien Seite aus.\n\n" +
                 "Manchmal liegt unter dir eine zweite, violette Bahn: Rolle über den Rand oder fall durch eine Lücke, um dort zu landen.",
             color = Color(0xFFCFD8DC),
         )
@@ -66,7 +67,7 @@ fun MenuScreen(onStart: () -> Unit) {
             value = jumpThreshold,
             onValueChange = { jumpThreshold = it },
             onValueChangeFinished = { settings.jumpThreshold = jumpThreshold },
-            valueRange = 4f..16f,
+            valueRange = 1.5f..10f,
         )
         Button(onClick = onStart) { Text("Start", style = MaterialTheme.typography.titleMedium) }
     }

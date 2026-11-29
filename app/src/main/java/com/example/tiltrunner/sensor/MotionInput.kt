@@ -26,7 +26,7 @@ class MotionInput(context: Context) : SensorEventListener {
     private val useDedicatedSensors = gravitySensor != null && linearSensor != null
 
     /** Ab dieser Beschleunigung nach oben (m/s²) zählt ein Ruck als Sprung. */
-    @Volatile var jumpThreshold = 8f
+    @Volatile var jumpThreshold = 3.5f
 
     val hasSensors: Boolean get() = useDedicatedSensors || accelSensor != null
 
@@ -155,7 +155,7 @@ class MotionInput(context: Context) : SensorEventListener {
     private companion object {
         const val SMOOTH = 0.3f
         const val FALLBACK_LOWPASS = 0.9f
-        const val JUMP_COOLDOWN_NS = 450_000_000L
+        const val JUMP_COOLDOWN_NS = 350_000_000L
         val DEADZONE = Math.toRadians(2.0).toFloat()
         val STEER_FULL = Math.toRadians(18.0).toFloat()
         val THROTTLE_FULL = Math.toRadians(12.0).toFloat()

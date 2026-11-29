@@ -51,6 +51,36 @@ class Frame {
     var banked = false
 }
 
+enum class ObstacleKind { BLOCK, BAR, PENDULUM }
+
+/**
+ * Hindernis auf der oberen Bahn.
+ * BLOCK: Quader, man weicht seitlich aus. BAR: niedrige Barriere über die ganze Breite, man muss springen.
+ * PENDULUM: pendelnde Kugel quer über die Bahn, man muss im richtigen Moment auf der freien Seite sein.
+ */
+class Obstacle(
+    val kind: ObstacleKind,
+    val s: Float,
+    val u: Float,
+    val halfW: Float,
+    val halfLen: Float,
+    val height: Float,
+    val phase: Float = 0f,
+) {
+    /** Seitliche Position der Pendelkugel zur Zeit time. */
+    fun pendulumU(time: Float): Float =
+        PENDULUM_AMPLITUDE * sin((2.0 * Math.PI * time / PENDULUM_PERIOD).toFloat() + phase)
+
+    companion object {
+        const val PENDULUM_AMPLITUDE = 1.1f
+        const val PENDULUM_PERIOD = 2.4f
+        const val PENDULUM_RADIUS = 0.4f
+        const val PENDULUM_HEIGHT = 0.75f // Höhe des Kugelmittelpunkts über der Bahn
+        const val BLOCK_HEIGHT = 0.9f
+        const val BAR_HEIGHT = 0.5f
+    }
+}
+
 /**
  * Doppeldecker-Abschnitt: Unter der oberen Strecke liegt von s0 bis s1 eine zweite Bahn, die etwas breiter ist.
  * Wer von der oberen Bahn fällt (über den Rand oder durch eine Lücke), landet darauf. Zum Ende hin
@@ -72,6 +102,7 @@ class Track(private val random: Random) {
     val gaps = ArrayList<Gap>()
     val forks = ArrayList<Fork>()
     val decks = ArrayList<Deck>()
+    val obstacles = ArrayList<Obstacle>()
     val lowGaps = ArrayList<Gap>() // Lücken in der unteren Bahn
 
     // Zustand des Generators
@@ -223,6 +254,7 @@ class Track(private val random: Random) {
         gaps.removeAll { it.s1 < s - KEEP_BEHIND }
         forks.removeAll { it.s1 < s - KEEP_BEHIND }
         decks.removeAll { it.s1 < s - KEEP_BEHIND }
+        obstacles.removeAll { it.s < s - KEEP_BEHIND }
         lowGaps.removeAll { it.s1 < s - KEEP_BEHIND }
     }
 
@@ -374,7 +406,29 @@ class Track(private val random: Random) {
             val len = 2f + random.nextFloat() + d * 0.4f
             if (s + len > to - 8f) break
             if (random.nextFloat() < chance) addGap(s, s + len)
-            s += len + 12f + random.nextFloat() * 9f - d * 3f
+            val spacing = 12f + random.nextFloat() * 9f - d * 3f
+            // Im längeren Zwischenstück ab und zu ein Hindernis, weit genug hinter der Landung eines Sprungs
+            if (spacing >= 17f && s + len + spacing < to - 4f && random.nextFloat() < 0.6f + d * 0.3f) {
+                // mindestens 9 m hinter der Lücke und 7 m vor der nächsten
+                addObstacle(s + len + 9f + random.nextFloat() * (spacing - 16f))
+            }
+            s += len + spacing
+        }
+    }
+
+    private fun addObstacle(at: Float) {
+        val sPos = floor(at)
+        val r = random.nextFloat()
+        obstacles += when {
+            r < 0.45f -> {
+                val u = -1.0f + random.nextFloat() * 2f
+                Obstacle(ObstacleKind.BLOCK, sPos, u, 0.5f, 0.5f, Obstacle.BLOCK_HEIGHT)
+            }
+            r < 0.7f -> Obstacle(ObstacleKind.BAR, sPos, 0f, FULL_GAP_HALF_WIDTH, 0.3f, Obstacle.BAR_HEIGHT)
+            else -> Obstacle(
+                ObstacleKind.PENDULUM, sPos, 0f, Obstacle.PENDULUM_AMPLITUDE, Obstacle.PENDULUM_RADIUS,
+                Obstacle.PENDULUM_HEIGHT, phase = random.nextFloat() * 6.2831855f,
+            )
         }
     }
 

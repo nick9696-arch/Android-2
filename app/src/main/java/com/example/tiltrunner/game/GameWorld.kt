@@ -1,5 +1,7 @@
 package com.example.tiltrunner.game
 
+import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.random.Random
@@ -26,6 +28,12 @@ class GameWorld(random: Random = Random.Default) {
     var rollAngle = 0f; private set
     var points = 0f; private set
 
+    /** Spielzeit in Sekunden (die Pendel schwingen danach). */
+    var time = 0f; private set
+
+    /** Wurde das Spiel durch ein Hindernis beendet? */
+    var crashed = false; private set
+
     /** true, wenn die Kugel auf einer Bahn rollt (nicht springt oder fällt). */
     var grounded = true; private set
 
@@ -39,6 +47,7 @@ class GameWorld(random: Random = Random.Default) {
     var deathProgress = 0f; private set
 
     private var vh = 0f
+    private var lockedSpeed = 0f // Tempo, das während eines Sprungs gehalten wird (0 = nicht gesperrt)
     private var gravity = FALL_GRAVITY
     private val f = Frame()
 
@@ -55,13 +64,16 @@ class GameWorld(random: Random = Random.Default) {
         inRondell = f.banked
 
         // Tempo: Neigung nach vorn = schneller, zurück = langsamer. Im Rondell rollt die Kugel von allein.
+        time += d
         val throttle = input.throttle.coerceIn(-1f, 1f)
-        val target = if (inRondell) {
+        val target = if (lockedSpeed > 0f) {
+            lockedSpeed
+        } else if (inRondell) {
             RONDELL_SPEED
         } else {
             (MIN_SPEED + (MAX_SPEED - MIN_SPEED) * (throttle + 1f) / 2f) * (1f + difficulty)
         }
-        speed += (target - speed) * min(1f, d * SPEED_RESPONSE)
+        if (lockedSpeed > 0f) speed = lockedSpeed else speed += (target - speed) * min(1f, d * SPEED_RESPONSE)
         s += speed * d
         // Schneller fahren bringt mehr Punkte
         points += speed * speed * d / 10f
@@ -81,6 +93,8 @@ class GameWorld(random: Random = Random.Default) {
             vh = 4f * JUMP_HEIGHT / airTime
             gravity = 8f * JUMP_HEIGHT / (airTime * airTime)
             grounded = false
+            // Im Sprung bleibt das Tempo gleich, sonst käme man bei Neigungsänderung nicht auf die andere Seite
+            lockedSpeed = speed
         }
 
         // Vertikal: Schwerkraft, dann Landung auf der obersten Bahn, die die Kugel von oben durchquert hat
@@ -97,6 +111,7 @@ class GameWorld(random: Random = Random.Default) {
                 grounded = true
                 groundLevel = best
                 gravity = FALL_GRAVITY
+                lockedSpeed = 0f
             } else {
                 grounded = false
             }
@@ -105,6 +120,7 @@ class GameWorld(random: Random = Random.Default) {
         }
 
         updateSupportBelow()
+        checkObstacles()
 
         // Ganz ins Leere gefallen: unter alle Bahnen
         val lowest = -track.depthAt(s)
@@ -121,6 +137,30 @@ class GameWorld(random: Random = Random.Default) {
         return if (best.isNaN() || level > best) level else best
     }
 
+    /** Kollision mit Hindernissen auf der oberen Bahn. */
+    private fun checkObstacles() {
+        if (groundLevel < -0.5f) return // unten gibt es keine Hindernisse
+        for (o in track.obstacles) {
+            if (abs(o.s - s) > 1.2f) continue
+            val hit = when (o.kind) {
+                ObstacleKind.BLOCK, ObstacleKind.BAR ->
+                    abs(o.s - s) < o.halfLen + BALL_RADIUS * 0.5f &&
+                        abs(o.u - u) < o.halfW + BALL_RADIUS * 0.8f &&
+                        y < o.height - 0.02f
+                ObstacleKind.PENDULUM -> {
+                    val pu = o.pendulumU(time)
+                    abs(o.s - s) < Obstacle.PENDULUM_RADIUS &&
+                        hypot(u - pu, y + BALL_RADIUS - Obstacle.PENDULUM_HEIGHT) < Obstacle.PENDULUM_RADIUS + BALL_RADIUS
+                }
+            }
+            if (hit) {
+                crashed = true
+                gameOver = true
+                return
+            }
+        }
+    }
+
     private fun updateSupportBelow() {
         var best = Float.NaN
         if (track.isSolid(s, u) && 0f <= y + 0.05f) best = 0f
@@ -134,8 +174,9 @@ class GameWorld(random: Random = Random.Default) {
     /** Springen geht nur kurz vor einer komplett unterbrochenen Bahn, nicht bei Teil-Lücken oder Abzweigungen. */
     private fun jumpAllowed(): Boolean {
         val range = max(JUMP_ALLOW_RANGE, speed * 0.7f)
-        val list = if (groundLevel < -0.5f) track.lowGaps else track.gaps
-        return list.any { it.full && it.s1 > s && it.s0 - s <= range }
+        if (groundLevel < -0.5f) return track.lowGaps.any { it.full && it.s1 > s && it.s0 - s <= range }
+        return track.gaps.any { it.full && it.s1 > s && it.s0 - s <= range } ||
+            track.obstacles.any { it.kind == ObstacleKind.BAR && it.s + 0.5f > s && it.s - s <= range }
     }
 
     companion object {

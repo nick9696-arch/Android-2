@@ -20,8 +20,8 @@ class Settings(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_JUMP_THRESHOLD = 8f
+        const val DEFAULT_JUMP_THRESHOLD = 3.5f
         private const val KEY_HIGH_SCORE = "high_score"
-        private const val KEY_JUMP_THRESHOLD = "jump_threshold"
+        private const val KEY_JUMP_THRESHOLD = "jump_threshold_v2"
     }
 }
