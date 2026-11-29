@@ -100,12 +100,17 @@ class Deck(
     val depth: Float,
     val taper: Float,
     val overhang: Float,
-    /** > 0: V-Variante. Zwei Bahnen beginnen links und rechts so weit außen und laufen diagonal zur Mitte. */
+    /**
+     * > 0: Diagonalbahnen. Sie beginnen so weit seitlich und laufen diagonal zur Mitte, die sie erst am Ende
+     * erreichen, wo die obere Bahn endet. So liegt die untere Bahn nie lange unter der oberen und wird nicht verdeckt.
+     */
     val spread: Float = 0f,
+    /** 0 = je eine Bahn links und rechts, 1 = nur rechts, -1 = nur links. */
+    val side: Int = 0,
 ) {
-    /** Seitlicher Abstand der beiden Diagonalbahnen von der Mitte; nach 70 % des Abschnitts liegen sie zusammen. */
+    /** Seitlicher Abstand der Diagonalbahn(en) von der Mitte. */
     fun spreadAt(s: Float): Float =
-        if (spread <= 0f) 0f else spread * (1f - (s - s0) / ((s1 - s0) * 0.7f)).coerceIn(0f, 1f)
+        if (spread <= 0f) 0f else spread * (1f - (s - s0) / (s1 - s0)).coerceIn(0f, 1f)
 }
 
 /** Sammelbares Teil. layer 0 = Hauptbahn, 1 = untere Bahn im Doppeldecker; h = Höhe über der Bahn. */
@@ -114,7 +119,7 @@ class Coin(val s: Float, val u: Float, val layer: Int, val h: Float) {
 }
 
 /** Eine Abzweigung: von s0 bis s1; nur die Spur mit dem seitlichen Abstand survivorU führt weiter. */
-class Fork(val s0: Float, val s1: Float, val survivorU: Float)
+class Fork(val s0: Float, val s1: Float, val survivorU: Float, val lanes: Int)
 
 /**
  * Endlose, zufällig erzeugte Strecke aus Geraden, Kurven und Rondellen.
@@ -324,6 +329,11 @@ class Track(private val random: Random) {
             return 1
         }
         val off = d.spreadAt(s)
+        if (d.side != 0) {
+            lo[0] = a + d.side * off
+            hi[0] = b + d.side * off
+            return 1
+        }
         if (a + off <= b - off) {
             lo[0] = a - off
             hi[0] = b + off
@@ -421,9 +431,10 @@ class Track(private val random: Random) {
         when {
             pieceCount == 1 -> normalPiece(100f, 0f, 0f, 0f, d)
             afterDeck -> {
-                // Nach dem Abstieg Platz zum Landen und Sortieren
+                // Nach dem Abstieg Platz zum Landen, dazu ein Richtungswechsel per weiter Kurve
                 afterDeck = false
-                normalPiece(80f, 0f, 0f, 0f, d)
+                val sign = if (random.nextBoolean()) 1f else -1f
+                normalPiece(90f, sign / 70f, 0f, 0f, d)
             }
             afterRondell -> {
                 afterRondell = false
@@ -523,41 +534,19 @@ class Track(private val random: Random) {
         // Obere Bahn: gerade, mit normalen Lücken. Fällt man hinein, landet man auf der unteren Bahn.
         startPiece(length, 0f, 0f, false, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, 0.9f, d, NORMAL_EDGE_RATE)
         // Jedes zweite Mal die V-Variante: zwei Bahnen weit links und rechts, die diagonal unter die Bahn laufen
-        val vShape = random.nextBoolean()
-        val deck = if (vShape) {
-            Deck(s0, s0 + length, DECK_DEPTH, DECK_TAPER, 0f, spread = V_SPREAD)
-        } else {
-            Deck(s0, s0 + length, DECK_DEPTH, DECK_TAPER, DECK_OVERHANG)
-        }
+        // Untere Bahn(en) seitlich daneben, die diagonal unter die Hauptbahn laufen: von beiden Seiten oder nur einer
+        val laneSide = when (random.nextInt(3)) { 0 -> 0; 1 -> 1; else -> -1 }
+        val deck = Deck(s0, s0 + length, DECK_DEPTH, DECK_TAPER, 0f, spread = V_SPREAD, side = laneSide)
         decks += deck
-        // Untere Bahn: ein bis zwei durchgehende Lücken, nicht im verengenden Endstück
-        var cursor = s0 + 65f
-        val last = s0 + length - DECK_TAPER - 12f
-        while (cursor < last) {
-            val len = 2.2f + random.nextFloat() * 0.8f
-            if (random.nextFloat() < 0.8f && cursor + len < last) {
-                lowGaps += Gap(floor(cursor), ceil(cursor + len), -FULL_GAP_HALF_WIDTH, FULL_GAP_HALF_WIDTH, full = true)
-            }
-            cursor += len + 45f + random.nextFloat() * 15f
-        }
-        // Coins unten: lohnt sich, sich fallen zu lassen
-        if (vShape) {
-            // entlang der beiden Diagonalbahnen
-            for (side in intArrayOf(-1, 1)) {
-                var cs = s0 + 12f + random.nextFloat() * 20f
-                repeat(8) {
-                    coins += Coin(cs, side * deck.spreadAt(cs), 1, 0.45f)
-                    cs += 2f
-                }
-            }
-        } else {
-            var cs = s0 + 8f
-            while (cs < s0 + length - DECK_TAPER) {
-                if (random.nextFloat() < 0.75f) coinLine(cs, 1, -2.2f + random.nextFloat() * 4.4f)
-                cs += 20f + random.nextFloat() * 8f
+        // Die unteren Bahnen haben keine Lücken: wer sich fallen lässt, soll sicher landen können.
+        // Coins entlang der Diagonalbahn(en) machen den Absprung lohnend.
+        for (side in if (laneSide == 0) intArrayOf(-1, 1) else intArrayOf(laneSide)) {
+            var cs = s0 + 25f + random.nextFloat() * 40f
+            repeat(10) {
+                coins += Coin(cs, side * deck.spreadAt(cs), 1, 0.45f)
+                cs += 2.2f
             }
         }
-        for (g in lowGaps) if (g.s0 >= s0 && g.s1 <= s0 + length && random.nextFloat() < 0.6f) coinArc(g, 1)
     }
 
     // ------------------------------------------------------------ Coins
@@ -601,6 +590,29 @@ class Track(private val random: Random) {
 
     // ------------------------------------------------------------ Abzweigung
 
+    fun forkAt(s: Float): Fork? = forks.firstOrNull { s >= it.s0 && s <= it.s1 }
+
+    /**
+     * Ziel eines Spursprungs in einer Abzweigung: die nächste Spurmitte in Kipprichtung. Ohne Kippen springt man
+     * Richtung weiterführender Spur; liegt man schon darauf, bleibt man in der Spur.
+     */
+    fun forkHopTarget(f: Fork, u: Float, steer: Float): Float {
+        val dir = when {
+            steer > 0.1f -> 1
+            steer < -0.1f -> -1
+            f.survivorU > u + 0.5f -> 1
+            f.survivorU < u - 0.5f -> -1
+            else -> 0
+        }
+        if (dir == 0) return u
+        var best = Float.NaN
+        for (i in 0 until f.lanes) {
+            val c = laneCenter(i, f.lanes)
+            if ((c - u) * dir > 0.7f && (best.isNaN() || abs(c - u) < abs(best - u))) best = c
+        }
+        return if (best.isNaN()) u else best
+    }
+
     private fun laneCenter(lane: Int, lanes: Int): Float =
         (lane - (lanes - 1) / 2f) * (LANE_WIDTH + VOID_WIDTH)
 
@@ -642,7 +654,7 @@ class Track(private val random: Random) {
             val c = laneCenter(forkSurvivor, forkLanes)
             val length = CLOSE_LENGTH
             startPiece(length, 0f, 0f, false, c - BASE_HALF_WIDTH, c + BASE_HALF_WIDTH, 0f, d, FORK_EDGE_RATE, withCoins = false)
-            forks += Fork(forkStartS, gs + length, c)
+            forks += Fork(forkStartS, gs + length, c, forkLanes)
         }
     }
 
@@ -708,7 +720,7 @@ class Track(private val random: Random) {
         const val RONDELL_HALF_WIDTH = 2.6f
         const val LOOKAHEAD = 160f
         const val BEHIND_START = 80f
-        const val V_SPREAD = 6.5f
+        const val V_SPREAD = 7f
         const val SIDE_DEPTH = 0.9f
         const val SIDE_GAP = 0.3f
         const val SIDE_WIDTH = 2.4f

@@ -4,6 +4,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 import kotlin.random.Random
 
 /** Eingaben pro Frame. steer und throttle liegen jeweils in -1..1. */
@@ -51,7 +52,7 @@ class GameWorld(random: Random = Random.Default) {
     var deathProgress = 0f; private set
 
     private var vh = 0f
-    private var sideJump = false // läuft gerade ein Seitensprung?
+    private var hopping = false // läuft gerade ein Spursprung?
     private var fallFrom = Float.NaN // Höhe der Bahn, von der die Kugel gerade abgerollt ist
     private var lockedSpeed = 0f // Tempo, das während eines Sprungs gehalten wird (0 = nicht gesperrt)
     private var jumpBuffer = 0f // merkt sich einen Sprungwunsch kurz, falls er einen Moment zu früh kommt
@@ -89,14 +90,12 @@ class GameWorld(random: Random = Random.Default) {
 
         // Seitlich: Neigung beschleunigt, Dämpfung bremst. In Kurven drückt die Fliehkraft nach außen
         // (Rechtskurve = nach links). Die Schräglage im Rondell mildert das, man muss aber selbst lenken.
-        // Bei einem Seitensprung (Abzweigung, Seitenbahn) lenkt man in der Luft schwächer, wird aber kaum gebremst:
-        // so trägt er weit. Bei normalen Sprüngen über Lücken bleibt alles wie am Boden.
-        val airSide = !grounded && sideJump
-        val steerGain = if (airSide) AIR_STEER else 1f
-        val damping = if (airSide) LATERAL_DAMPING_AIR else LATERAL_DAMPING
-        var a = input.steer.coerceIn(-1f, 1f) * STEER_ACCEL * steerGain - vu * damping
-        a -= f.curvature * speed * speed * (if (inRondell) BANK_RELIEF else 1f)
-        vu += a * d
+        // Ein Spursprung (Abzweigung, Seitenbahn) fliegt auf fester Bahn genau zur Zielspur, ohne Lenken.
+        if (!(hopping && !grounded)) {
+            var a = input.steer.coerceIn(-1f, 1f) * STEER_ACCEL - vu * LATERAL_DAMPING
+            a -= f.curvature * speed * speed * (if (inRondell) BANK_RELIEF else 1f)
+            vu += a * d
+        }
         u += vu * d
 
         // Sprung: Der Wunsch wird kurz gemerkt, damit ein etwas zu früher Tipp oder Ruck nicht verloren geht
@@ -105,14 +104,31 @@ class GameWorld(random: Random = Random.Default) {
             jumpBuffer = 0f
             // Sprungweite ist unabhängig vom Tempo, damit Lücken immer gleich überspringbar sind
             val airTime = JUMP_DISTANCE / max(speed, MIN_SPEED)
-            vh = 4f * JUMP_HEIGHT / airTime
-            gravity = 8f * JUMP_HEIGHT / (airTime * airTime)
+            // Spursprung: von der Seitenbahn zurück auf die Hauptbahn (höher, damit die Stufe sicher klappt)
+            // oder in einer Abzweigung auf die Nachbarspur in Kipprichtung
+            var height = JUMP_HEIGHT
+            var hopTarget = Float.NaN
+            var rise = 0f
+            val lane = track.sideLaneAt(s)
+            val fork = track.forkAt(s)
+            if (lane != null && track.isOnSideLane(s, groundLevel)) {
+                hopTarget = if (lane.side > 0) track.uMaxAt(s) - HOP_EDGE_MARGIN else track.uMinAt(s) + HOP_EDGE_MARGIN
+                height = SIDE_HOP_HEIGHT
+                rise = track.mainOffsetAt(s) - groundLevel
+            } else if (fork != null) {
+                hopTarget = track.forkHopTarget(fork, u, input.steer)
+            }
+            vh = 4f * height / airTime
+            gravity = 8f * height / (airTime * airTime)
             grounded = false
             // Im Sprung bleibt das Tempo gleich, sonst käme man bei Neigungsänderung nicht auf die andere Seite
             lockedSpeed = speed
-            // Seitensprung: wer in einer Abzweigung oder auf einer Seitenbahn beim Absprung kippt, springt schräg
-            sideJump = track.forks.any { s >= it.s0 && s <= it.s1 } || track.isOnSideLane(s, groundLevel)
-            if (sideJump) vu += input.steer.coerceIn(-1f, 1f) * JUMP_SIDE_BOOST
+            if (!hopTarget.isNaN()) {
+                // Anteil der Flugzeit bis zur Landung auf der (evtl. höheren) Zielbahn
+                val landAt = (1f + sqrt(max(0f, 1f - rise / height))) / 2f
+                vu = (hopTarget - u) / (landAt * airTime)
+                hopping = true
+            }
         }
 
         // Vertikal: Schwerkraft, dann Landung auf der obersten Bahn, die die Kugel von oben durchquert hat
@@ -132,10 +148,9 @@ class GameWorld(random: Random = Random.Default) {
                 groundLevel = best
                 gravity = FALL_GRAVITY
                 lockedSpeed = 0f
-                // Die Landung nach einem Seitensprung fängt den Großteil der Seitwärtsbewegung ab,
-                // damit man nicht über die Spur hinausrollt
-                if (!wasGrounded && sideJump) vu *= LANDING_GRIP
-                sideJump = false
+                // Nach einem Spursprung bleibt man in der Zielspur stehen statt weiterzurollen
+                if (!wasGrounded && hopping) vu = 0f
+                hopping = false
                 fallFrom = Float.NaN
             } else {
                 // Von der Kante gerollt: ab jetzt zählt nur eine Bahn, die deutlich tiefer liegt. Sonst würde die
@@ -249,10 +264,8 @@ class GameWorld(random: Random = Random.Default) {
         const val BANK_RELIEF = 0.45f // Anteil der Fliehkraft, der in der schrägen Rondell-Bahn übrig bleibt
         const val STEER_ACCEL = 40f
         const val LATERAL_DAMPING = 7f
-        const val LATERAL_DAMPING_AIR = 1.5f
-        const val AIR_STEER = 0.5f
-        const val JUMP_SIDE_BOOST = 5f
-        const val LANDING_GRIP = 0.35f
+        const val SIDE_HOP_HEIGHT = 1.9f
+        const val HOP_EDGE_MARGIN = 0.9f
         const val JUMP_ALLOW_RANGE = 32f
         const val JUMP_BUFFER = 0.3f
         const val JUMP_DISTANCE = 13f

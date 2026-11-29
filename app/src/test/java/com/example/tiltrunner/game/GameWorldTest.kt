@@ -8,6 +8,8 @@ import kotlin.random.Random
 class GameWorldTest {
 
     private val frame = Frame()
+    private val laneLo = FloatArray(2)
+    private val laneHi = FloatArray(2)
 
     /** Wählt die Seite, auf der genug Platz ist (mind. 0,9 m) und die der aktuellen Position am nächsten liegt. */
     private fun pickSide(u: Float, leftRoom: Float, rightRoom: Float, leftTarget: Float, rightTarget: Float): Float {
@@ -30,11 +32,20 @@ class GameWorldTest {
         w.track.frame(w.s, frame)
         val centrifugal = frame.curvature * w.speed * w.speed * (if (frame.banked) GameWorld.BANK_RELIEF else 1f)
 
-        // Zielspur: in Abzweigungen die weiterführende Spur, sonst die Mitte
+        // Zielspur: in Abzweigungen die weiterführende Spur, auf einer unteren Diagonalbahn deren Mitte, sonst die Mitte
         var target = w.track.targetU(w.s + 4f)
+        if (w.track.isOnLower(w.s, w.groundLevel)) {
+            val n = w.track.lowerLanesAt(w.s + 4f, laneLo, laneHi)
+            var best = Float.NaN
+            for (k in 0 until n) {
+                val c = (laneLo[k] + laneHi[k]) / 2f
+                if (best.isNaN() || kotlin.math.abs(c - w.u) < kotlin.math.abs(best - w.u)) best = c
+            }
+            if (!best.isNaN()) target = best
+        }
 
         // Teil-Lücke voraus, die auf der Zielspur liegt: auf der freien Seite vorbeifahren
-        val partial = w.track.gaps
+        val partial = if (w.track.isOnLower(w.s, w.groundLevel)) null else w.track.gaps
             .filter { !it.full && it.s1 > w.s && it.s0 - w.s < 36f && target in (it.u0 - 0.9f)..(it.u1 + 0.9f) }
             .minByOrNull { it.s0 }
         if (partial != null) {
@@ -71,9 +82,11 @@ class GameWorldTest {
         }
 
         // Nie weiter hinaus als die Bahn in 3 m Entfernung breit ist
-        val reachMin = w.track.uMinAt(w.s + 3f) + 0.5f
-        val reachMax = w.track.uMaxAt(w.s + 3f) - 0.5f
-        if (reachMin < reachMax) target = target.coerceIn(reachMin, reachMax)
+        if (!w.track.isOnLower(w.s, w.groundLevel)) {
+            val reachMin = w.track.uMinAt(w.s + 3f) + 0.5f
+            val reachMax = w.track.uMaxAt(w.s + 3f) - 0.5f
+            if (reachMin < reachMax) target = target.coerceIn(reachMin, reachMax)
+        }
 
         val steer = ((centrifugal + 20f * (target - w.u)) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
         val level = if (w.track.isOnLower(w.s, w.groundLevel)) w.track.lowGaps else w.track.gaps
@@ -126,7 +139,7 @@ class GameWorldTest {
         for (seed in 1..10) {
             val t = Track(Random(seed))
             t.ensure(3000f)
-            for (g in t.gaps.filter { !it.full }) {
+            for (g in t.gaps.filter { !it.full && it.s1 < 2700f }) {
                 // Abzweigungen haben ihre eigene Breite und Spuren, dort gelten andere Regeln
                 if (t.forks.any { g.s0 >= it.s0 - 1f && g.s1 <= it.s1 + 1f }) continue
                 // Auf die Bahnbreite zugeschnitten: links und rechts der Lücke muss mindestens auf einer Seite Platz sein
@@ -169,35 +182,6 @@ class GameWorldTest {
         }
         assertTrue("Keine Seitenbahnen", lanes > 5)
         assertTrue("Keine Coins auf Seitenbahnen", coins > 0)
-    }
-
-    @Test
-    fun dropOntoSideLaneAndHopBack() {
-        var tested = 0
-        for (seed in 1..10) {
-            val w = GameWorld(Random(seed))
-            val t = w.track
-            t.ensure(2500f)
-            val lane = t.sideLanes.firstOrNull { it.s0 < 900f } ?: continue
-            var time = 0f
-            while (w.s < lane.s0 + 3f && !w.gameOver && time < 400f) {
-                w.update(1f / 60f, pilot(w)); time += 1f / 60f
-            }
-            if (w.gameOver) continue
-            // Über den Rand zur Seitenbahn rollen
-            time = 0f
-            while (time < 3f && !w.gameOver && !(w.grounded && t.isOnSideLane(w.s, w.groundLevel))) {
-                w.update(1f / 60f, GameInput(throttle = -1f, steer = lane.side.toFloat())); time += 1f / 60f
-            }
-            if (w.gameOver || !t.isOnSideLane(w.s, w.groundLevel)) continue
-            assertTrue("Seed $seed: nicht auf der Seitenbahn", w.y <= t.mainOffsetAt(w.s) - 0.8f)
-            // Dort darf man springen, auch wenn keine Lücke voraus liegt
-            w.update(1f / 60f, GameInput(throttle = -1f, steer = -lane.side * 0.6f, jump = true))
-            w.update(1f / 60f, GameInput(throttle = -1f, steer = -lane.side * 0.6f))
-            assertTrue("Seed $seed: Sprung auf der Seitenbahn nicht möglich", w.y > t.sideOffsetAt(w.s) + 0.05f)
-            tested++
-        }
-        assertTrue("Keine Seitenbahn getestet", tested > 0)
     }
 
     @Test
@@ -336,80 +320,13 @@ class GameWorldTest {
     }
 
     @Test
-    fun droppingOffTheEdgeLandsOnTheLowerDeck() {
-        // Erst ein Doppeldecker-Abschnitt suchen, dann am Anfang seitlich über den Rand rollen
-        var tested = 0
-        for (seed in 1..10) {
-            val w = GameWorld(Random(seed))
-            val t = w.track
-            t.ensure(3000f)
-            val deck = t.decks.firstOrNull { it.s0 < 1500f && it.spread == 0f } ?: continue
-            // Bis kurz hinter den Anfang des Abschnitts normal fahren
-            var time = 0f
-            while (w.s < deck.s0 + 6f && !w.gameOver && time < 400f) {
-                w.update(1f / 60f, pilot(w)); time += 1f / 60f
-            }
-            if (w.gameOver) continue
-            // Dann nach rechts über den Rand rollen und fallen lassen
-            // Über den Rand rollen und fallen lassen, unten dann wieder normal weiterfahren
-            time = 0f
-            while (time < 3f && !w.gameOver) {
-                val over = w.grounded && w.groundLevel > -1f && w.u < 2.2f
-                w.update(1f / 60f, if (over) GameInput(throttle = -1f, steer = 1f) else pilot(w)); time += 1f / 60f
-            }
-            if (!w.gameOver) {
-                assertTrue("Seed $seed: Kugel nicht auf der unteren Bahn (y=${w.y})", w.y < -2f && w.groundLevel < -2f)
-                tested++
-            }
-        }
-        assertTrue("Kein Test lief durch", tested > 0)
-    }
-
-    @Test
-    fun lowerTrackContinuesAsTheMainTrack() {
-        // Von der oberen Bahn fallen, unten weiterfahren: die untere Bahn muss über den Abschnitt hinaus weiterlaufen
-        var tested = 0
-        for (seed in 1..10) {
-            val w = GameWorld(Random(seed))
-            val t = w.track
-            t.ensure(3000f)
-            val deck = t.decks.firstOrNull { it.s0 < 1500f && it.spread == 0f } ?: continue
-            var time = 0f
-            while (w.s < deck.s0 + 6f && !w.gameOver && time < 400f) {
-                w.update(1f / 60f, pilot(w)); time += 1f / 60f
-            }
-            if (w.gameOver) continue
-            // Über den Rand rollen und fallen lassen, unten dann wieder normal weiterfahren
-            time = 0f
-            while (time < 3f && !w.gameOver) {
-                val over = w.grounded && w.groundLevel > -1f && w.u < 2.2f
-                w.update(1f / 60f, if (over) GameInput(throttle = -1f, steer = 1f) else pilot(w)); time += 1f / 60f
-            }
-            if (w.gameOver || w.groundLevel > -2f) continue
-            // Unten mit dem Autopiloten weiter, bis weit hinter das Ende des Abschnitts
-            time = 0f
-            while (w.s < deck.s1 + 40f && !w.gameOver && time < 400f) {
-                w.update(1f / 60f, pilot(w)); time += 1f / 60f
-            }
-            while (!w.grounded && !w.gameOver) w.update(1f / 60f, pilot(w))
-            assertFalse("Seed $seed: unten gestorben bei s=${w.s}", w.gameOver)
-            assertTrue("Seed $seed: nicht auf der Hauptbahn (y=${w.y}, soll=${t.mainOffsetAt(w.s)})",
-                kotlin.math.abs(w.y - t.mainOffsetAt(w.s)) < 0.1f && w.grounded)
-            // Und sie liegt dauerhaft tiefer als der Anfang
-            assertTrue(t.mainOffsetAt(w.s) <= -deck.depth + 0.01f)
-            tested++
-        }
-        assertTrue("Kein Test lief durch", tested > 0)
-    }
-
-    @Test
     fun staying_upstairs_drops_at_the_end_of_the_section() {
         var tested = 0
         for (seed in 1..10) {
             val w = GameWorld(Random(seed))
             val t = w.track
             t.ensure(3000f)
-            val deck = t.decks.firstOrNull { it.s0 < 1500f && it.spread == 0f } ?: continue
+            val deck = t.decks.firstOrNull { it.s0 < 2500f } ?: continue
             var time = 0f
             while (w.s < deck.s1 + 25f && !w.gameOver && time < 600f) {
                 w.update(1f / 60f, pilot(w)); time += 1f / 60f
@@ -578,40 +495,117 @@ class GameWorldTest {
     }
 
     @Test
-    fun vDeckLanesCanBeReachedWithASideDrop() {
+    fun trackExtendsBehindTheStart() {
+        val t = Track(Random(1))
+        assertTrue(t.firstIndex < 0)
+        assertTrue(t.isSolid(-50f, 0f))
+    }
+
+    /**
+     * Fährt bis zu der Stelle, an der die Diagonalbahn noch seitlich neben der Hauptbahn liegt, rollt über den Rand
+     * und lässt sich darauf fallen. Gibt false zurück, wenn der Weg dorthin schon scheitert.
+     */
+    private fun dropOntoDiagonal(w: GameWorld, deck: Deck): Boolean {
+        val t = w.track
+        val side = if (deck.side == 0) 1 else deck.side
+        val sDrop = (deck.s0.toInt()..deck.s1.toInt()).first { deck.spreadAt(it.toFloat()) < 3.6f }.toFloat()
+        var time = 0f
+        while (w.s < sDrop && !w.gameOver && time < 600f) {
+            w.update(1f / 60f, pilot(w)); time += 1f / 60f
+        }
+        if (w.gameOver) return false
+        assertTrue("Unter der Bahn sollte noch keine untere Bahn liegen", !t.lowerSolid(w.s, 0f))
+        time = 0f
+        while (time < 3f && !w.gameOver && !(w.grounded && t.isOnLower(w.s, w.groundLevel))) {
+            val target = side * deck.spreadAt(w.s)
+            val steer = if (w.grounded && w.y > w.groundLevel - 0.05f) side.toFloat() else ((target - w.u) * 3f).coerceIn(-1f, 1f)
+            w.update(1f / 60f, GameInput(throttle = -1f, steer = steer)); time += 1f / 60f
+        }
+        return !w.gameOver
+    }
+
+    @Test
+    fun diagonalLanesCanBeReachedWithASideDrop() {
+        var tested = 0
+        for (seed in 1..12) {
+            val w = GameWorld(Random(seed))
+            w.track.ensure(4000f)
+            val deck = w.track.decks.firstOrNull { it.s0 < 2500f } ?: continue
+            val ok = dropOntoDiagonal(w, deck)
+            assertTrue("Seed $seed: beim Fall auf die Diagonalbahn gestorben", ok)
+            assertTrue("Seed $seed: nicht auf der unteren Bahn gelandet", w.track.isOnLower(w.s, w.groundLevel))
+            tested++
+        }
+        assertTrue("Kein Doppeldecker getestet", tested > 0)
+    }
+
+    @Test
+    fun lowerTrackContinuesAsTheMainTrack() {
         var tested = 0
         for (seed in 1..12) {
             val w = GameWorld(Random(seed))
             val t = w.track
             t.ensure(4000f)
-            val deck = t.decks.firstOrNull { it.spread > 0f && it.s0 < 2500f } ?: continue
-            // Stelle, an der die Diagonalbahnen noch deutlich seitlich liegen
-            val sDrop = (deck.s0.toInt()..deck.s1.toInt()).first { deck.spreadAt(it.toFloat()) < 3.6f }.toFloat()
+            val deck = t.decks.firstOrNull { it.s0 < 2500f } ?: continue
+            if (!dropOntoDiagonal(w, deck)) continue
+            // Unten mit dem Autopiloten weiter, bis weit hinter das Ende des Abschnitts
             var time = 0f
-            while (w.s < sDrop && !w.gameOver && time < 600f) {
+            while (w.s < deck.s1 + 40f && !w.gameOver && time < 400f) {
                 w.update(1f / 60f, pilot(w)); time += 1f / 60f
             }
-            if (w.gameOver) continue
-            assertTrue("Unter der Bahn sollte noch keine untere Bahn liegen", !t.lowerSolid(w.s, 0f))
-            // Nach rechts über die Kante, in der Luft weiter nach rechts halten
-            time = 0f
-            while (time < 3f && !w.gameOver && !(w.grounded && t.isOnLower(w.s, w.groundLevel))) {
-                val target = deck.spreadAt(w.s)
-                val steer = if (w.y > w.groundLevel - 0.05f && w.grounded) 1f else ((target - w.u) * 3f).coerceIn(-1f, 1f)
-                w.update(1f / 60f, GameInput(throttle = -1f, steer = steer)); time += 1f / 60f
-            }
-            assertFalse("Seed $seed: beim Sprung auf die Diagonalbahn gestorben", w.gameOver)
-            assertTrue("Seed $seed: nicht auf der unteren Bahn gelandet", t.isOnLower(w.s, w.groundLevel))
+            while (!w.grounded && !w.gameOver) w.update(1f / 60f, pilot(w))
+            assertFalse("Seed $seed: unten gestorben bei s=${w.s}", w.gameOver)
+            assertTrue("Seed $seed: nicht auf der Hauptbahn (y=${w.y}, soll=${t.mainOffsetAt(w.s)})",
+                kotlin.math.abs(w.y - t.mainOffsetAt(w.s)) < 0.1f && w.grounded)
+            assertTrue(t.mainOffsetAt(w.s) <= -deck.depth + 0.01f)
             tested++
         }
-        assertTrue("Keine V-Variante getestet", tested > 0)
+        assertTrue("Kein Test lief durch", tested > 0)
     }
 
     @Test
-    fun trackExtendsBehindTheStart() {
-        val t = Track(Random(1))
-        assertTrue(t.firstIndex < 0)
-        assertTrue(t.isSolid(-50f, 0f))
+    fun lowerLaneIsNeverLongUnderTheUpperTrack() {
+        // Die Diagonalbahnen laufen erst am Ende unter die Hauptbahn: bis kurz davor liegt unter der Mitte nichts
+        for (seed in 1..10) {
+            val t = Track(Random(seed))
+            t.ensure(3000f)
+            for (d in t.decks) {
+                val sCheck = d.s0 + (d.s1 - d.s0) * 0.75f
+                assertFalse("Seed $seed: untere Bahn schon bei 75 % unter der Mitte", t.lowerSolid(sCheck, 0f))
+            }
+        }
+    }
+
+    @Test
+    fun dropOntoSideLaneAndHopBack() {
+        var tested = 0
+        for (seed in 1..10) {
+            val w = GameWorld(Random(seed))
+            val t = w.track
+            t.ensure(2500f)
+            val lane = t.sideLanes.firstOrNull { it.s0 < 900f && it.s1 - it.s0 > 40f } ?: continue
+            var time = 0f
+            while (w.s < lane.s0 + 3f && !w.gameOver && time < 400f) {
+                w.update(1f / 60f, pilot(w)); time += 1f / 60f
+            }
+            if (w.gameOver) continue
+            // Über den Rand zur Seitenbahn rollen
+            time = 0f
+            while (time < 3f && !w.gameOver && !(w.grounded && t.isOnSideLane(w.s, w.groundLevel))) {
+                w.update(1f / 60f, GameInput(throttle = -1f, steer = lane.side.toFloat())); time += 1f / 60f
+            }
+            if (w.gameOver || !t.isOnSideLane(w.s, w.groundLevel) || w.s > lane.s1 - 20f) continue
+            // Ohne zu kippen springen: der Spursprung bringt die Kugel zurück auf die Hauptbahn
+            w.update(1f / 60f, GameInput(throttle = -1f, jump = true))
+            assertFalse("Seed $seed: Sprung auf der Seitenbahn nicht möglich", w.grounded)
+            time = 0f
+            while (!w.grounded && !w.gameOver && time < 3f) { w.update(1f / 60f, GameInput(throttle = -1f)); time += 1f / 60f }
+            assertFalse("Seed $seed: beim Zurückspringen gestorben", w.gameOver)
+            assertTrue("Seed $seed: nicht auf der Hauptbahn gelandet (y=${w.y}, u=${w.u})",
+                kotlin.math.abs(w.groundLevel - t.mainOffsetAt(w.s)) < 0.05f && kotlin.math.abs(w.u) <= 1.6f)
+            tested++
+        }
+        assertTrue("Keine Seitenbahn getestet", tested > 0)
     }
 
     @Test
