@@ -38,6 +38,8 @@ class TiltRunnerGame(
     private val settings: ScoreStore,
     /** Nur für automatische Tests: startet sofort, ohne Tippen. */
     private val autoStart: Boolean = false,
+    /** Erzeugt eine neue Spielwelt (für Tests mit festem Zufallswert austauschbar). */
+    private val newWorld: () -> GameWorld = { GameWorld() },
 ) : ApplicationAdapter() {
 
     /** Für automatische Tests: die laufende Spielwelt. */
@@ -46,7 +48,7 @@ class TiltRunnerGame(
     private lateinit var camera: PerspectiveCamera
     private lateinit var gfx: ImmediateModeRenderer20
 
-    private var world = GameWorld()
+    private var world = newWorld()
     private var phase = Phase.READY
     private var phaseTime = 0f
     private var highScore = 0
@@ -76,6 +78,18 @@ class TiltRunnerGame(
     private val hi = FloatArray(8)
     private val keepLo = FloatArray(8)
     private val keepHi = FloatArray(8)
+    private val laneOf = IntArray(8)
+    private val keepLane = IntArray(8)
+    private val laneMidLo = FloatArray(2)
+    private val laneMidHi = FloatArray(2)
+    private val laneALo = FloatArray(2)
+    private val laneAHi = FloatArray(2)
+    private val laneBLo = FloatArray(2)
+    private val laneBHi = FloatArray(2)
+
+    private fun copyLanes(fromLo: FloatArray, fromHi: FloatArray, toLo: FloatArray, toHi: FloatArray, n: Int) {
+        for (k in 0 until n) { toLo[k] = fromLo[k]; toHi[k] = fromHi[k] }
+    }
 
     // Einheitskugel als Gitter mit gemeinsamen Eckpunkten (glatte Oberfläche)
     private val sphereVertCount = (SPHERE_STACKS + 1) * (SPHERE_SLICES + 1)
@@ -130,7 +144,7 @@ class TiltRunnerGame(
         music.pause()
         // Beim Wegwechseln nicht weiterlaufen lassen
         if (phase == Phase.PLAYING || phase == Phase.COUNTDOWN) {
-            world = GameWorld()
+            world = newWorld()
             camLevel = 0f
             setPhase(Phase.READY)
         }
@@ -177,7 +191,7 @@ class TiltRunnerGame(
                 music.countdownProgress = (phaseTime / COUNTDOWN_SECONDS).coerceIn(0f, 1f)
                 if (phaseTime >= COUNTDOWN_SECONDS) {
                     // Erst jetzt kalibrieren: Die Haltung am Ende des Countdowns gilt als "geradeaus"
-                    world = GameWorld()
+                    world = newWorld()
                     camLevel = 0f
                     motion.calibrate()
                     newRecord = false
@@ -463,29 +477,37 @@ class TiltRunnerGame(
         val sMid = (a.s + b.s) / 2f
         if (lower && !t.hasDeckAt(sMid)) return
         layerOff = if (lower) t.lowerOffsetAt(sMid) else t.mainOffsetAt(sMid)
-        val aMin = if (lower) t.lowerMinAt(a.s) else a.uMin
-        val aMax = if (lower) t.lowerMaxAt(a.s) else a.uMax
-        val bMin = if (lower) t.lowerMinAt(b.s) else b.uMin
-        val bMax = if (lower) t.lowerMaxAt(b.s) else b.uMax
-        val midMin = (aMin + bMin) / 2f
-        val midMax = (aMax + bMax) / 2f
+        // Grundbahnen dieses Abschnitts (oben eine, unten eine oder zwei Diagonalbahnen), je an a, Mitte und b
+        val lanes: Int
+        if (lower) {
+            lanes = t.lowerLanesAt(sMid, laneMidLo, laneMidHi)
+            if (lanes == 0) return
+            // Wechselt die Anzahl innerhalb des Abschnitts (Bahnen laufen zusammen), gelten die Werte der Mitte
+            if (t.lowerLanesAt(a.s, laneALo, laneAHi) != lanes) copyLanes(laneMidLo, laneMidHi, laneALo, laneAHi, lanes)
+            if (t.lowerLanesAt(b.s, laneBLo, laneBHi) != lanes) copyLanes(laneMidLo, laneMidHi, laneBLo, laneBHi, lanes)
+        } else {
+            lanes = 1
+            laneALo[0] = a.uMin; laneAHi[0] = a.uMax
+            laneBLo[0] = b.uMin; laneBHi[0] = b.uMax
+            laneMidLo[0] = (a.uMin + b.uMin) / 2f; laneMidHi[0] = (a.uMax + b.uMax) / 2f
+        }
 
-        // Bodenstücke dieses Abschnitts: Breite minus aktive Lücken
-        var n = 1
-        lo[0] = midMin; hi[0] = midMax
+        // Bodenstücke dieses Abschnitts: Bahnen minus aktive Lücken (jedes Stück merkt sich seine Bahn)
+        var n = lanes
+        for (k in 0 until lanes) { lo[k] = laneMidLo[k]; hi[k] = laneMidHi[k]; laneOf[k] = k }
         for (g in if (lower) t.lowGaps else t.gaps) {
             if (!(g.s0 < sMid && g.s1 > sMid)) continue
             var m = 0
             for (j in 0 until n) {
                 if (g.u1 <= lo[j] || g.u0 >= hi[j]) {
-                    keepLo[m] = lo[j]; keepHi[m] = hi[j]; m++
+                    keepLo[m] = lo[j]; keepHi[m] = hi[j]; keepLane[m] = laneOf[j]; m++
                 } else {
-                    if (g.u0 - lo[j] > MIN_PIECE && m < keepLo.size) { keepLo[m] = lo[j]; keepHi[m] = g.u0; m++ }
-                    if (hi[j] - g.u1 > MIN_PIECE && m < keepLo.size) { keepLo[m] = g.u1; keepHi[m] = hi[j]; m++ }
+                    if (g.u0 - lo[j] > MIN_PIECE && m < keepLo.size) { keepLo[m] = lo[j]; keepHi[m] = g.u0; keepLane[m] = laneOf[j]; m++ }
+                    if (hi[j] - g.u1 > MIN_PIECE && m < keepLo.size) { keepLo[m] = g.u1; keepHi[m] = hi[j]; keepLane[m] = laneOf[j]; m++ }
                 }
             }
             n = min(m, lo.size)
-            for (j in 0 until n) { lo[j] = keepLo[j]; hi[j] = keepHi[j] }
+            for (j in 0 until n) { lo[j] = keepLo[j]; hi[j] = keepHi[j]; laneOf[j] = keepLane[j] }
         }
 
         if (n == 0) return
@@ -495,8 +517,9 @@ class TiltRunnerGame(
         val baseR: Float; val baseG: Float; val baseB: Float
         val neonR: Float; val neonG: Float; val neonB: Float
         if (lower) {
-            if (band == 0) { baseR = 0.11f; baseG = 0.09f; baseB = 0.22f } else { baseR = 0.09f; baseG = 0.07f; baseB = 0.18f }
-            neonR = 0.62f; neonG = 0.42f; neonB = 1.0f
+            // Untere Bahnen etwas heller, damit man sie von oben gut sieht und anpeilen kann
+            if (band == 0) { baseR = 0.20f; baseG = 0.14f; baseB = 0.38f } else { baseR = 0.16f; baseG = 0.11f; baseB = 0.32f }
+            neonR = 0.80f; neonG = 0.55f; neonB = 1.0f
         } else if (a.banked) {
             if (band == 0) { baseR = 0.22f; baseG = 0.09f; baseB = 0.24f } else { baseR = 0.18f; baseG = 0.07f; baseB = 0.20f }
             neonR = 1.0f; neonG = 0.25f; neonB = 0.75f
@@ -513,12 +536,13 @@ class TiltRunnerGame(
         val dashR = fogged(dist, 0.40f, HOR_R); val dashG = fogged(dist, 0.46f, HOR_G); val dashB = fogged(dist, 0.62f, HOR_B)
 
         for (j in 0 until n) {
-            val leftOuter = lo[j] <= midMin + 0.001f
-            val rightOuter = hi[j] >= midMax - 0.001f
-            val uLa = if (leftOuter) aMin else lo[j]
-            val uLb = if (leftOuter) bMin else lo[j]
-            val uRa = if (rightOuter) aMax else hi[j]
-            val uRb = if (rightOuter) bMax else hi[j]
+            val ln = laneOf[j]
+            val leftOuter = lo[j] <= laneMidLo[ln] + 0.001f
+            val rightOuter = hi[j] >= laneMidHi[ln] - 0.001f
+            val uLa = if (leftOuter) laneALo[ln] else lo[j]
+            val uLb = if (leftOuter) laneBLo[ln] else lo[j]
+            val uRa = if (rightOuter) laneAHi[ln] else hi[j]
+            val uRb = if (rightOuter) laneBHi[ln] else hi[j]
 
             flat(a, uLa, uRa, b, uLb, uRb, 0f, topR, topG, topB)
             strip(a, uLa, b, uLb, 0f, -THICKNESS, sideR, sideG, sideB)
@@ -1267,6 +1291,7 @@ class TiltRunnerGame(
                     val left = (COUNTDOWN_SECONDS - phaseTime).coerceAtLeast(0f)
                     textC((floor(left).toInt() + 1).toString(), w / 2f, h * 0.55f, px * 9f, 1f, 0.9f, 0.2f)
                     textC("HALTUNG EINNEHMEN", w / 2f, h * 0.40f, px * 1.1f, 0.2f, 0.9f, 1f)
+                    textC("GEGEN RECHTSDRALL", w / 2f, h * 0.40f - 11f * px, px * 1.1f, 0.2f, 0.9f, 1f)
                 }
                 else -> {
                     textC("GAME OVER", w / 2f, h * 0.72f, px * 3.4f, 1f, 0.25f, 0.3f)

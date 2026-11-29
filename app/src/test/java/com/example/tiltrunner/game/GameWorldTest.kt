@@ -343,7 +343,7 @@ class GameWorldTest {
             val w = GameWorld(Random(seed))
             val t = w.track
             t.ensure(3000f)
-            val deck = t.decks.firstOrNull { it.s0 < 900f } ?: continue
+            val deck = t.decks.firstOrNull { it.s0 < 1500f && it.spread == 0f } ?: continue
             // Bis kurz hinter den Anfang des Abschnitts normal fahren
             var time = 0f
             while (w.s < deck.s0 + 6f && !w.gameOver && time < 400f) {
@@ -373,7 +373,7 @@ class GameWorldTest {
             val w = GameWorld(Random(seed))
             val t = w.track
             t.ensure(3000f)
-            val deck = t.decks.firstOrNull { it.s0 < 900f } ?: continue
+            val deck = t.decks.firstOrNull { it.s0 < 1500f && it.spread == 0f } ?: continue
             var time = 0f
             while (w.s < deck.s0 + 6f && !w.gameOver && time < 400f) {
                 w.update(1f / 60f, pilot(w)); time += 1f / 60f
@@ -409,7 +409,7 @@ class GameWorldTest {
             val w = GameWorld(Random(seed))
             val t = w.track
             t.ensure(3000f)
-            val deck = t.decks.firstOrNull { it.s0 < 900f } ?: continue
+            val deck = t.decks.firstOrNull { it.s0 < 1500f && it.spread == 0f } ?: continue
             var time = 0f
             while (w.s < deck.s1 + 25f && !w.gameOver && time < 600f) {
                 w.update(1f / 60f, pilot(w)); time += 1f / 60f
@@ -575,6 +575,43 @@ class GameWorldTest {
             tested++
         }
         assertTrue("Keine Abzweigung getestet", tested > 0)
+    }
+
+    @Test
+    fun vDeckLanesCanBeReachedWithASideDrop() {
+        var tested = 0
+        for (seed in 1..12) {
+            val w = GameWorld(Random(seed))
+            val t = w.track
+            t.ensure(4000f)
+            val deck = t.decks.firstOrNull { it.spread > 0f && it.s0 < 2500f } ?: continue
+            // Stelle, an der die Diagonalbahnen noch deutlich seitlich liegen
+            val sDrop = (deck.s0.toInt()..deck.s1.toInt()).first { deck.spreadAt(it.toFloat()) < 3.6f }.toFloat()
+            var time = 0f
+            while (w.s < sDrop && !w.gameOver && time < 600f) {
+                w.update(1f / 60f, pilot(w)); time += 1f / 60f
+            }
+            if (w.gameOver) continue
+            assertTrue("Unter der Bahn sollte noch keine untere Bahn liegen", !t.lowerSolid(w.s, 0f))
+            // Nach rechts über die Kante, in der Luft weiter nach rechts halten
+            time = 0f
+            while (time < 3f && !w.gameOver && !(w.grounded && t.isOnLower(w.s, w.groundLevel))) {
+                val target = deck.spreadAt(w.s)
+                val steer = if (w.y > w.groundLevel - 0.05f && w.grounded) 1f else ((target - w.u) * 3f).coerceIn(-1f, 1f)
+                w.update(1f / 60f, GameInput(throttle = -1f, steer = steer)); time += 1f / 60f
+            }
+            assertFalse("Seed $seed: beim Sprung auf die Diagonalbahn gestorben", w.gameOver)
+            assertTrue("Seed $seed: nicht auf der unteren Bahn gelandet", t.isOnLower(w.s, w.groundLevel))
+            tested++
+        }
+        assertTrue("Keine V-Variante getestet", tested > 0)
+    }
+
+    @Test
+    fun trackExtendsBehindTheStart() {
+        val t = Track(Random(1))
+        assertTrue(t.firstIndex < 0)
+        assertTrue(t.isSolid(-50f, 0f))
     }
 
     @Test

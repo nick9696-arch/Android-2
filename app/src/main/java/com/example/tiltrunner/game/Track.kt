@@ -94,7 +94,19 @@ class Obstacle(
  * die untere läuft als Hauptstrecke weiter, also bleibt es dauerhaft depth tiefer. Zum Ende hin wird die untere
  * Bahn über die Länge taper wieder so schmal wie die normale Strecke.
  */
-class Deck(val s0: Float, val s1: Float, val depth: Float, val taper: Float, val overhang: Float)
+class Deck(
+    val s0: Float,
+    val s1: Float,
+    val depth: Float,
+    val taper: Float,
+    val overhang: Float,
+    /** > 0: V-Variante. Zwei Bahnen beginnen links und rechts so weit außen und laufen diagonal zur Mitte. */
+    val spread: Float = 0f,
+) {
+    /** Seitlicher Abstand der beiden Diagonalbahnen von der Mitte; nach 70 % des Abschnitts liegen sie zusammen. */
+    fun spreadAt(s: Float): Float =
+        if (spread <= 0f) 0f else spread * (1f - (s - s0) / ((s1 - s0) * 0.7f)).coerceIn(0f, 1f)
+}
 
 /** Sammelbares Teil. layer 0 = Hauptbahn, 1 = untere Bahn im Doppeldecker; h = Höhe über der Bahn. */
 class Coin(val s: Float, val u: Float, val layer: Int, val h: Float) {
@@ -159,7 +171,13 @@ class Track(private val random: Random) {
     private var afterDeck = false
 
     init {
-        samples += Sample(0f, 0f, 0f, 0f, 0f, 0f, 0f, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, false)
+        // Gerades Stück hinter dem Start, damit man am Anfang kein Bahnende sieht
+        val back = (BEHIND_START / DS).toInt()
+        baseIdx = -back
+        for (i in -back..0) {
+            val s = i * DS
+            samples += Sample(s, s, 0f, 0f, 0f, 0f, 0f, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, false)
+        }
         ensure(LOOKAHEAD)
     }
 
@@ -289,14 +307,47 @@ class Track(private val random: Random) {
         return if (s <= d.s1 - d.taper) d.overhang else d.overhang * (d.s1 - s) / d.taper
     }
 
-    fun lowerMinAt(s: Float): Float = uMinAt(s) - overhangAt(s)
+    private val laneLo = FloatArray(2)
+    private val laneHi = FloatArray(2)
 
-    fun lowerMaxAt(s: Float): Float = uMaxAt(s) + overhangAt(s)
+    /**
+     * Bahnen der unteren Ebene an der Stelle s (seitliche Bereiche in lo/hi). Normal eine breite Bahn,
+     * bei der V-Variante zwei, die sich gegen Ende zu einer vereinigen. Gibt die Anzahl zurück (0 = keine).
+     */
+    fun lowerLanesAt(s: Float, lo: FloatArray, hi: FloatArray): Int {
+        val d = deckAt(s) ?: return 0
+        val a = uMinAt(s)
+        val b = uMaxAt(s)
+        if (d.spread <= 0f) {
+            lo[0] = a - overhangAt(s)
+            hi[0] = b + overhangAt(s)
+            return 1
+        }
+        val off = d.spreadAt(s)
+        if (a + off <= b - off) {
+            lo[0] = a - off
+            hi[0] = b + off
+            return 1
+        }
+        lo[0] = a - off; hi[0] = b - off
+        lo[1] = a + off; hi[1] = b + off
+        return 2
+    }
+
+    fun lowerMinAt(s: Float): Float = if (lowerLanesAt(s, laneLo, laneHi) == 0) uMinAt(s) else laneLo[0]
+
+    fun lowerMaxAt(s: Float): Float {
+        val n = lowerLanesAt(s, laneLo, laneHi)
+        return if (n == 0) uMaxAt(s) else laneHi[n - 1]
+    }
 
     /** true, wenn an der Stelle (s, u) die untere Bahn Boden hat. */
     fun lowerSolid(s: Float, u: Float): Boolean {
-        if (deckAt(s) == null) return false
-        if (u < lowerMinAt(s) || u > lowerMaxAt(s)) return false
+        val n = lowerLanesAt(s, laneLo, laneHi)
+        if (n == 0) return false
+        var inside = false
+        for (k in 0 until n) if (u >= laneLo[k] && u <= laneHi[k]) inside = true
+        if (!inside) return false
         for (g in lowGaps) {
             if (s >= g.s0 && s <= g.s1 && u >= g.u0 && u <= g.u1) return false
         }
@@ -471,7 +522,14 @@ class Track(private val random: Random) {
         val length = DECK_LENGTH
         // Obere Bahn: gerade, mit normalen Lücken. Fällt man hinein, landet man auf der unteren Bahn.
         startPiece(length, 0f, 0f, false, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, 0.9f, d, NORMAL_EDGE_RATE)
-        decks += Deck(s0, s0 + length, DECK_DEPTH, DECK_TAPER, DECK_OVERHANG)
+        // Jedes zweite Mal die V-Variante: zwei Bahnen weit links und rechts, die diagonal unter die Bahn laufen
+        val vShape = random.nextBoolean()
+        val deck = if (vShape) {
+            Deck(s0, s0 + length, DECK_DEPTH, DECK_TAPER, 0f, spread = V_SPREAD)
+        } else {
+            Deck(s0, s0 + length, DECK_DEPTH, DECK_TAPER, DECK_OVERHANG)
+        }
+        decks += deck
         // Untere Bahn: ein bis zwei durchgehende Lücken, nicht im verengenden Endstück
         var cursor = s0 + 65f
         val last = s0 + length - DECK_TAPER - 12f
@@ -483,10 +541,21 @@ class Track(private val random: Random) {
             cursor += len + 45f + random.nextFloat() * 15f
         }
         // Coins unten: lohnt sich, sich fallen zu lassen
-        var cs = s0 + 8f
-        while (cs < s0 + length - DECK_TAPER) {
-            if (random.nextFloat() < 0.75f) coinLine(cs, 1, -2.2f + random.nextFloat() * 4.4f)
-            cs += 20f + random.nextFloat() * 8f
+        if (vShape) {
+            // entlang der beiden Diagonalbahnen
+            for (side in intArrayOf(-1, 1)) {
+                var cs = s0 + 12f + random.nextFloat() * 20f
+                repeat(8) {
+                    coins += Coin(cs, side * deck.spreadAt(cs), 1, 0.45f)
+                    cs += 2f
+                }
+            }
+        } else {
+            var cs = s0 + 8f
+            while (cs < s0 + length - DECK_TAPER) {
+                if (random.nextFloat() < 0.75f) coinLine(cs, 1, -2.2f + random.nextFloat() * 4.4f)
+                cs += 20f + random.nextFloat() * 8f
+            }
         }
         for (g in lowGaps) if (g.s0 >= s0 && g.s1 <= s0 + length && random.nextFloat() < 0.6f) coinArc(g, 1)
     }
@@ -638,6 +707,8 @@ class Track(private val random: Random) {
         const val BASE_HALF_WIDTH = 1.6f
         const val RONDELL_HALF_WIDTH = 2.6f
         const val LOOKAHEAD = 160f
+        const val BEHIND_START = 80f
+        const val V_SPREAD = 6.5f
         const val SIDE_DEPTH = 0.9f
         const val SIDE_GAP = 0.3f
         const val SIDE_WIDTH = 2.4f

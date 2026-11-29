@@ -51,6 +51,7 @@ class GameWorld(random: Random = Random.Default) {
     var deathProgress = 0f; private set
 
     private var vh = 0f
+    private var sideJump = false // läuft gerade ein Seitensprung?
     private var fallFrom = Float.NaN // Höhe der Bahn, von der die Kugel gerade abgerollt ist
     private var lockedSpeed = 0f // Tempo, das während eines Sprungs gehalten wird (0 = nicht gesperrt)
     private var jumpBuffer = 0f // merkt sich einen Sprungwunsch kurz, falls er einen Moment zu früh kommt
@@ -88,9 +89,11 @@ class GameWorld(random: Random = Random.Default) {
 
         // Seitlich: Neigung beschleunigt, Dämpfung bremst. In Kurven drückt die Fliehkraft nach außen
         // (Rechtskurve = nach links). Die Schräglage im Rondell mildert das, man muss aber selbst lenken.
-        // In der Luft lenkt man schwächer, wird aber auch kaum gebremst: so trägt ein Seitensprung weit.
-        val steerGain = if (grounded) 1f else AIR_STEER
-        val damping = if (grounded) LATERAL_DAMPING else LATERAL_DAMPING_AIR
+        // Bei einem Seitensprung (Abzweigung, Seitenbahn) lenkt man in der Luft schwächer, wird aber kaum gebremst:
+        // so trägt er weit. Bei normalen Sprüngen über Lücken bleibt alles wie am Boden.
+        val airSide = !grounded && sideJump
+        val steerGain = if (airSide) AIR_STEER else 1f
+        val damping = if (airSide) LATERAL_DAMPING_AIR else LATERAL_DAMPING
         var a = input.steer.coerceIn(-1f, 1f) * STEER_ACCEL * steerGain - vu * damping
         a -= f.curvature * speed * speed * (if (inRondell) BANK_RELIEF else 1f)
         vu += a * d
@@ -107,8 +110,9 @@ class GameWorld(random: Random = Random.Default) {
             grounded = false
             // Im Sprung bleibt das Tempo gleich, sonst käme man bei Neigungsänderung nicht auf die andere Seite
             lockedSpeed = speed
-            // Seitensprung: wer beim Absprung kippt, springt schräg (z. B. auf die andere Spur einer Abzweigung)
-            vu += input.steer.coerceIn(-1f, 1f) * JUMP_SIDE_BOOST
+            // Seitensprung: wer in einer Abzweigung oder auf einer Seitenbahn beim Absprung kippt, springt schräg
+            sideJump = track.forks.any { s >= it.s0 && s <= it.s1 } || track.isOnSideLane(s, groundLevel)
+            if (sideJump) vu += input.steer.coerceIn(-1f, 1f) * JUMP_SIDE_BOOST
         }
 
         // Vertikal: Schwerkraft, dann Landung auf der obersten Bahn, die die Kugel von oben durchquert hat
@@ -128,8 +132,10 @@ class GameWorld(random: Random = Random.Default) {
                 groundLevel = best
                 gravity = FALL_GRAVITY
                 lockedSpeed = 0f
-                // Die Landung fängt den Großteil der Seitwärtsbewegung ab, damit man nicht über die Spur hinausrollt
-                if (!wasGrounded) vu *= LANDING_GRIP
+                // Die Landung nach einem Seitensprung fängt den Großteil der Seitwärtsbewegung ab,
+                // damit man nicht über die Spur hinausrollt
+                if (!wasGrounded && sideJump) vu *= LANDING_GRIP
+                sideJump = false
                 fallFrom = Float.NaN
             } else {
                 // Von der Kante gerollt: ab jetzt zählt nur eine Bahn, die deutlich tiefer liegt. Sonst würde die
