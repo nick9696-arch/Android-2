@@ -459,16 +459,6 @@ class TiltRunnerGame(
             for (j in 0 until n) { lo[j] = keepLo[j]; hi[j] = keepHi[j] }
         }
 
-        // Lücken ohne Bahn darunter als schwarze Fläche: so hebt sich das Loch klar von der Bahn ab
-        if (!lower && !t.hasDeckAt(sMid)) {
-            val lidR = fogged(dist, 0.01f, HOR_R); val lidG = fogged(dist, 0.01f, HOR_G); val lidB = fogged(dist, 0.04f, HOR_B)
-            for (g in t.gaps) {
-                if (!(g.s0 < sMid && g.s1 > sMid)) continue
-                val u0 = max(g.u0, midMin)
-                val u1 = min(g.u1, midMax)
-                if (u1 - u0 > MIN_PIECE) flat(a, u0, u1, b, u0, u1, -0.03f, lidR, lidG, lidB)
-            }
-        }
         if (n == 0) return
 
         // Farben: dunkler Graphit-Boden mit hellem Leuchtrand. Normal cyan, Rondell magenta, untere Bahn violett.
@@ -922,10 +912,19 @@ class TiltRunnerGame(
 
     /**
      * Neongelbe Spur: zeichnet den Weg nach, den die Kugel gerade gefahren ist (auch den Bogen bei Sprüngen).
-     * Sie ist am dicksten bei der Kugel und läuft nach hinten dünn und blass aus.
+     * Weich auslaufende Ränder statt einer deckenden Fläche; nach hinten wird sie schmaler, blasser und verliert
+     * die Farbe (von Neongelb zu einem kühlen Weiß). Dazu funkeln ein paar Sterne in der Spur.
      */
     private fun drawGlow() {
         if (histCount < 2) return
+        val dir = camera.direction
+        val up = camera.up
+        var cRx = dir.y * up.z - dir.z * up.y
+        var cRy = dir.z * up.x - dir.x * up.z
+        var cRz = dir.x * up.y - dir.y * up.x
+        val cRl = sqrt(cRx * cRx + cRy * cRy + cRz * cRz).coerceAtLeast(1e-4f)
+        cRx /= cRl; cRy /= cRl; cRz /= cRl
+
         Gdx.gl.glEnable(GL20.GL_BLEND)
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE)
         Gdx.gl.glDepthMask(false)
@@ -937,7 +936,7 @@ class TiltRunnerGame(
         val f = lookFrame
         val alive = 1f - world.deathProgress
         var havePrev = false
-        var pX = 0f; var pY = 0f; var pZ = 0f; var pRx = 0f; var pRz = 0f; var pW = 0f; var pA = 0f
+        var pX = 0f; var pY = 0f; var pZ = 0f; var pRx = 0f; var pRz = 0f; var pM = 0f
         for (k in 0 until histCount) {
             val idx = ((histHead - 1 - k) % HISTORY + HISTORY) % HISTORY
             val age = world.s - histS[idx]
@@ -947,34 +946,83 @@ class TiltRunnerGame(
             val x = f.x + f.rightX * histU[idx]
             val z = f.z + f.rightZ * histU[idx]
             val y = f.y - f.bank * histU[idx] + histY[idx] + TRAIL_LIFT
-            val w = TRAIL_W * (1f - m * 0.85f)
-            val al = (1f - m) * (1f - m) * alive
             if (havePrev) {
-                ensureRoom(36)
-                // drei Lagen: breiter gelber Schein, kräftiger gelber Kern, weißglühende Mitte
-                for (layer in 0..2) {
-                    val ws = when (layer) { 0 -> 2.6f; 1 -> 1.0f; else -> 0.36f }
-                    val cr = 1f
-                    val cg = if (layer == 2) 1f else 0.95f
-                    val cb = if (layer == 2) 0.75f else 0.1f
-                    val aa = when (layer) { 0 -> 0.30f; 1 -> 0.85f; else -> 0.9f }
-                    val aP = pA * aa
-                    val aC = al * aa
-                    vertA(pX - pRx * pW * ws, pY, pZ - pRz * pW * ws, cr, cg, cb, aP)
-                    vertA(pX + pRx * pW * ws, pY, pZ + pRz * pW * ws, cr, cg, cb, aP)
-                    vertA(x + f.rightX * w * ws, y, z + f.rightZ * w * ws, cr, cg, cb, aC)
-                    vertA(pX - pRx * pW * ws, pY, pZ - pRz * pW * ws, cr, cg, cb, aP)
-                    vertA(x + f.rightX * w * ws, y, z + f.rightZ * w * ws, cr, cg, cb, aC)
-                    vertA(x - f.rightX * w * ws, y, z - f.rightZ * w * ws, cr, cg, cb, aC)
-                }
+                ensureRoom(24)
+                // Weicher Schein: zwei Hälften, außen durchsichtig, in der Mitte am hellsten
+                trailBand(pX, pY, pZ, pRx, pRz, pM, x, y, z, f.rightX, f.rightZ, m, TRAIL_GLOW_W, TRAIL_GLOW_A, alive)
+                // Dünner, heller Kern, der schneller verblasst
+                trailBand(pX, pY, pZ, pRx, pRz, pM, x, y, z, f.rightX, f.rightZ, m, TRAIL_CORE_W, TRAIL_CORE_A, alive, core = true)
             }
-            pX = x; pY = y; pZ = z; pRx = f.rightX; pRz = f.rightZ; pW = w; pA = al
+            // Funkelnde Sterne, die in der Spur zurückbleiben
+            val id = floor(histS[idx] * 1.7f).toInt()
+            if (id % 3 == 0 && m > 0.08f) {
+                val jitter = ((id * 7919) % 100) / 100f - 0.5f
+                val twinkle = 0.5f + 0.5f * sin(animTime * 14f + id)
+                val sa = 0.8f * twinkle * (1f - m) * alive
+                val sz = 0.045f + 0.03f * twinkle
+                val sx = x + f.rightX * jitter * 0.5f
+                val sz2 = z + f.rightZ * jitter * 0.5f
+                val sy = y + 0.08f + 0.25f * m * ((id * 31) % 7) / 7f
+                ensureRoom(12)
+                // kleiner Stern aus zwei gekreuzten Rauten
+                vertA(sx - cRx * sz, sy - cRy * sz, sz2 - cRz * sz, 1f, 1f, 0.85f, sa)
+                vertA(sx, sy + sz * 2.2f, sz2, 1f, 1f, 0.85f, 0f)
+                vertA(sx + cRx * sz, sy + cRy * sz, sz2 + cRz * sz, 1f, 1f, 0.85f, sa)
+                vertA(sx - cRx * sz, sy - cRy * sz, sz2 - cRz * sz, 1f, 1f, 0.85f, sa)
+                vertA(sx, sy - sz * 2.2f, sz2, 1f, 1f, 0.85f, 0f)
+                vertA(sx + cRx * sz, sy + cRy * sz, sz2 + cRz * sz, 1f, 1f, 0.85f, sa)
+                vertA(sx - cRx * sz * 2.2f, sy - cRy * sz * 2.2f, sz2 - cRz * sz * 2.2f, 1f, 1f, 0.85f, 0f)
+                vertA(sx, sy + sz, sz2, 1f, 1f, 0.85f, sa)
+                vertA(sx, sy - sz, sz2, 1f, 1f, 0.85f, sa)
+                vertA(sx + cRx * sz * 2.2f, sy + cRy * sz * 2.2f, sz2 + cRz * sz * 2.2f, 1f, 1f, 0.85f, 0f)
+                vertA(sx, sy + sz, sz2, 1f, 1f, 0.85f, sa)
+                vertA(sx, sy - sz, sz2, 1f, 1f, 0.85f, sa)
+            }
+            pX = x; pY = y; pZ = z; pRx = f.rightX; pRz = f.rightZ; pM = m
             havePrev = true
         }
 
         gfx.end()
         Gdx.gl.glDepthMask(true)
         Gdx.gl.glDisable(GL20.GL_BLEND)
+    }
+
+    /**
+     * Ein Stück Spur zwischen zwei Punkten, quer weich auslaufend. m = 0 an der Kugel, 1 am Ende der Spur:
+     * Farbe geht von Neongelb zu kühlem Weiß, Breite und Helligkeit nehmen ab.
+     */
+    private fun trailBand(
+        ax: Float, ay: Float, az: Float, aRx: Float, aRz: Float, am: Float,
+        bx: Float, by: Float, bz: Float, bRx: Float, bRz: Float, bm: Float,
+        width: Float, alpha: Float, alive: Float, core: Boolean = false,
+    ) {
+        fun col(m: Float, out: Int): Float {
+            // Neongelb (1, 0.92, 0.2) -> kühles, entsättigtes Weiß-Lila (0.72, 0.74, 0.95)
+            return when (out) {
+                0 -> 1f + (0.72f - 1f) * m
+                1 -> 0.92f + (0.74f - 0.92f) * m
+                else -> (if (core) 0.55f else 0.2f) + (0.95f - (if (core) 0.55f else 0.2f)) * m
+            }
+        }
+        val fadeA = if (core) (1f - am).pow(3f) else (1f - am).pow(2f)
+        val fadeB = if (core) (1f - bm).pow(3f) else (1f - bm).pow(2f)
+        val aA = alpha * fadeA * alive
+        val aB = alpha * fadeB * alive
+        val wA = width * (1f - 0.75f * am)
+        val wB = width * (1f - 0.75f * bm)
+        val ar = col(am, 0); val ag = col(am, 1); val ab = col(am, 2)
+        val br = col(bm, 0); val bg = col(bm, 1); val bb = col(bm, 2)
+        for (side in sides) {
+            // Außenkante (durchsichtig) und Mitte (hell)
+            val aOx = ax + aRx * wA * side; val aOz = az + aRz * wA * side
+            val bOx = bx + bRx * wB * side; val bOz = bz + bRz * wB * side
+            vertA(ax, ay, az, ar, ag, ab, aA)
+            vertA(aOx, ay, aOz, ar, ag, ab, 0f)
+            vertA(bOx, by, bOz, br, bg, bb, 0f)
+            vertA(ax, ay, az, ar, ag, ab, aA)
+            vertA(bOx, by, bOz, br, bg, bb, 0f)
+            vertA(bx, by, bz, br, bg, bb, aB)
+        }
     }
 
     /**
@@ -1236,8 +1284,11 @@ class TiltRunnerGame(
         const val RIM_H = 0.22f
         const val BALL_R = GameWorld.BALL_RADIUS
         const val COIN_R = 0.38f
-        const val TRAIL_LEN = 16f // Länge der Spur in Metern
-        const val TRAIL_W = 0.11f
+        const val TRAIL_LEN = 18f // Länge der Spur in Metern
+        const val TRAIL_GLOW_W = 0.22f // halbe Breite des Scheins
+        const val TRAIL_GLOW_A = 0.42f
+        const val TRAIL_CORE_W = 0.05f
+        const val TRAIL_CORE_A = 0.55f
         const val TRAIL_LIFT = 0.05f
         const val HISTORY = 256
         const val COIN_THICKNESS = 0.09f

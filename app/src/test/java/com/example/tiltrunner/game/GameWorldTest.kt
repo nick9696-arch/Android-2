@@ -35,7 +35,7 @@ class GameWorldTest {
 
         // Teil-Lücke voraus, die auf der Zielspur liegt: auf der freien Seite vorbeifahren
         val partial = w.track.gaps
-            .filter { !it.full && it.s1 > w.s && it.s0 - w.s < 24f && target in (it.u0 - 0.9f)..(it.u1 + 0.9f) }
+            .filter { !it.full && it.s1 > w.s && it.s0 - w.s < 36f && target in (it.u0 - 0.9f)..(it.u1 + 0.9f) }
             .minByOrNull { it.s0 }
         if (partial != null) {
             val lo = w.track.uMinAt(partial.s0)
@@ -48,10 +48,10 @@ class GameWorldTest {
         // Hindernis voraus
         // Hindernisse gibt es nur auf der Hauptbahn, nicht auf der unteren Bahn
         val onLowerNow = w.track.isOnLower(w.s, w.groundLevel)
-        val ob = if (onLowerNow) null else w.track.obstacles.filter { it.s > w.s - 0.6f && it.s - w.s < 22f }.minByOrNull { it.s }
+        val ob = if (onLowerNow) null else w.track.obstacles.filter { it.s > w.s - 0.6f && it.s - w.s < 32f }.minByOrNull { it.s }
         var barAhead = false
         // Solange eine Teil-Lücke direkt voraus oder unter einem liegt, bleibt man auf der gewählten Seite
-        val gapBlocksLaneChange = w.track.gaps.any { !it.full && it.s1 + 0.5f > w.s && it.s0 - w.s < 6f }
+        val gapBlocksLaneChange = w.track.gaps.any { !it.full && it.s1 + 0.5f > w.s && it.s0 - w.s < 9f }
         if (ob != null && !gapBlocksLaneChange) {
             val lo = w.track.uMinAt(ob.s)
             val hi = w.track.uMaxAt(ob.s)
@@ -75,7 +75,7 @@ class GameWorldTest {
         val reachMax = w.track.uMaxAt(w.s + 3f) - 0.5f
         if (reachMin < reachMax) target = target.coerceIn(reachMin, reachMax)
 
-        val steer = ((centrifugal + 12f * (target - w.u)) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
+        val steer = ((centrifugal + 20f * (target - w.u)) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
         val level = if (w.track.isOnLower(w.s, w.groundLevel)) w.track.lowGaps else w.track.gaps
         val next = level.filter { it.full && it.s1 > w.s }.minByOrNull { it.s0 }
         val jump = jumping && ((next != null && next.s0 - w.s in 0f..2.5f) || barAhead)
@@ -114,6 +114,7 @@ class GameWorldTest {
         repeat(60) { w.update(1f / 60f, GameInput(jump = true)) }
         assertTrue(w.y <= 0f)
         // Direkt vor einer durchgehenden Lücke geht der Sprung
+        w.track.ensure(1500f)
         val full = w.track.gaps.first { it.full }
         while (full.s0 - w.s > 3f && !w.gameOver) w.update(1f / 60f, pilot(w, jumping = false))
         w.update(1f / 60f, GameInput(jump = true))
@@ -230,13 +231,13 @@ class GameWorldTest {
             // Block, vor dem 35 m lang keine Lücke und kein anderes Hindernis liegt
             val block = w.track.obstacles.firstOrNull { b ->
                 b.kind == ObstacleKind.BLOCK && b.s < 900f &&
-                    w.track.gaps.none { it.s1 > b.s - 22f && it.s0 < b.s + 3f } &&
-                    w.track.obstacles.none { it !== b && it.s > b.s - 22f && it.s < b.s + 3f } &&
+                    w.track.gaps.none { it.s1 > b.s - 32f && it.s0 < b.s + 3f } &&
+                    w.track.obstacles.none { it !== b && it.s > b.s - 32f && it.s < b.s + 3f } &&
                     w.track.forks.none { it.s1 > b.s - 40f && it.s0 < b.s + 5f }
             } ?: continue
             // Wie der Autopilot fahren, aber ab 25 m vorher genau auf das Hindernis zielen
             var time = 0f
-            while (w.s < block.s - 20f && !w.gameOver && time < 400f) {
+            while (w.s < block.s - 30f && !w.gameOver && time < 400f) {
                 w.update(1f / 60f, pilot(w)); time += 1f / 60f
             }
             if (w.gameOver) continue
@@ -256,6 +257,7 @@ class GameWorldTest {
     fun speedStaysFixedDuringAJump() {
         val w = GameWorld(Random(1))
         // Kurz vor der ersten durchgehenden Lücke springen, im Sprung Neigung nach hinten (bremsen)
+        w.track.ensure(1500f)
         val gap = w.track.gaps.first { it.full }
         while (gap.s0 - w.s > 2f) w.update(1f / 60f, pilot(w, jumping = false, throttle = 1f))
         w.update(1f / 60f, GameInput(throttle = 1f, jump = true))
@@ -429,10 +431,12 @@ class GameWorldTest {
             w.track.ensure(300f)
             // Erster Boden-Coin, vor dem keine Lücke und kein Hindernis mehr liegt
             val blocker = (w.track.gaps.map { it.s0 } + w.track.obstacles.map { it.s }).minOrNull() ?: 1e9f
-            val coin = w.track.coins.firstOrNull { it.layer == 0 && it.s < blocker - 6f && it.h < 0.6f } ?: continue
+            val coin = w.track.coins.firstOrNull { it.layer == 0 && it.s > 30f && it.s < blocker - 6f && it.h < 0.6f } ?: continue
             var time = 0f
             while (w.s < coin.s + 4f && !w.gameOver && time < 60f) {
-                val steer = ((coin.u - w.u) * 12f / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
+                w.track.frame(w.s, frame)
+                val centrifugal = frame.curvature * w.speed * w.speed * (if (frame.banked) GameWorld.BANK_RELIEF else 1f)
+                val steer = ((centrifugal + (coin.u - w.u) * 20f) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
                 w.update(1f / 60f, GameInput(steer = steer, throttle = -1f)); time += 1f / 60f
             }
             assertTrue("Seed $seed: Coin nicht eingesammelt", coin.taken && w.coinCount > 0)
@@ -444,6 +448,7 @@ class GameWorldTest {
     @Test
     fun aJumpRequestThatComesSlightlyEarlyIsKept() {
         val w = GameWorld(Random(1))
+        w.track.ensure(1500f)
         val gap = w.track.gaps.first { it.full }
         // Ein Tipp, kurz bevor die Lücke in Reichweite kommt
         while (gap.s0 - w.s > GameWorld.JUMP_ALLOW_RANGE + 1f) w.update(1f / 60f, pilot(w, jumping = false))
@@ -469,8 +474,8 @@ class GameWorldTest {
                 val sm = t.sampleAtIndex(i)
                 if (!sm.banked) continue
                 when {
-                    sm.curvature > 0.05f -> right++
-                    sm.curvature < -0.05f -> left++
+                    sm.curvature > 0.03f -> right++
+                    sm.curvature < -0.03f -> left++
                     kotlin.math.abs(sm.curvature) < 0.005f -> straight++
                 }
             }
@@ -518,7 +523,7 @@ class GameWorldTest {
             w.track.ensure(2500f)
             // Erste Rechts- oder Linkskurve im Rondell
             val curve = (0 until 5000).map { w.track.sampleAtIndex(it) }
-                .firstOrNull { it.banked && kotlin.math.abs(it.curvature) > 0.06f && it.s < 1200f } ?: continue
+                .firstOrNull { it.banked && kotlin.math.abs(it.curvature) > 0.035f && it.s < 1800f } ?: continue
             var time = 0f
             while (w.s < curve.s - 5f && !w.gameOver && time < 400f) {
                 w.update(1f / 60f, pilot(w)); time += 1f / 60f

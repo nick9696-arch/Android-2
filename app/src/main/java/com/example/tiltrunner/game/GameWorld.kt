@@ -227,16 +227,16 @@ class GameWorld(random: Random = Random.Default) {
     }
 
     companion object {
-        const val MIN_SPEED = 70f / 3.6f // Grundtempo: 70 km/h
-        const val MAX_SPEED = 110f / 3.6f // Höchsttempo ohne Schwierigkeitszuschlag
+        const val MIN_SPEED = 110f / 3.6f // Grundtempo: 110 km/h
+        const val MAX_SPEED = 150f / 3.6f // Höchsttempo ohne Schwierigkeitszuschlag
         const val SPEED_RESPONSE_UP = 12f
         const val SPEED_RESPONSE_DOWN = 2.2f
         const val BANK_RELIEF = 0.45f // Anteil der Fliehkraft, der in der schrägen Rondell-Bahn übrig bleibt
-        const val STEER_ACCEL = 28f
-        const val LATERAL_DAMPING = 5.5f
-        const val JUMP_ALLOW_RANGE = 22f
+        const val STEER_ACCEL = 40f
+        const val LATERAL_DAMPING = 7f
+        const val JUMP_ALLOW_RANGE = 32f
         const val JUMP_BUFFER = 0.3f
-        const val JUMP_DISTANCE = 9f
+        const val JUMP_DISTANCE = 13f
         const val JUMP_HEIGHT = 1.1f
         const val FALL_GRAVITY = 25f
         const val FALL_DEATH_DEPTH = -6f
