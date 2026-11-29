@@ -362,8 +362,9 @@ class Track(private val random: Random) {
         val straight = !first && !rondellLastWasStraight && random.nextFloat() < 0.35f
         if (straight) {
             rondellLastWasStraight = true
-            val length = 16f + random.nextFloat() * 12f
+            val length = 20f + random.nextFloat() * 14f
             startPiece(length, 0f, -0.10f, true, -RONDELL_HALF_WIDTH, RONDELL_HALF_WIDTH, 0f, d, 0.1f, withCoins = false)
+            rondellCoins(gs, gs + length)
         } else {
             // Kurve: gleiche oder entgegengesetzte Richtung wie die letzte
             rondellSign = when {
@@ -372,11 +373,23 @@ class Track(private val random: Random) {
                 else -> rondellSign
             }
             rondellLastWasStraight = false
-            val radius = 7f + random.nextFloat() * 3f
-            val angle = Math.toRadians((80 + random.nextInt(140)).toDouble()).toFloat()
+            val radius = 12f + random.nextFloat() * 5f
+            val angle = Math.toRadians((70 + random.nextInt(110)).toDouble()).toFloat()
             startPiece(angle * radius, rondellSign / radius, -0.10f, true, -RONDELL_HALF_WIDTH, RONDELL_HALF_WIDTH, 0f, d, 0.1f, withCoins = false)
+            rondellCoins(gs, gs + angle * radius)
         }
         if (rondellSegments == 0) afterRondell = true
+    }
+
+    /** Coins im Rondell: eine Schlangenlinie, die zum Lenken einlädt (keine Lücken oder Hindernisse dort). */
+    private fun rondellCoins(from: Float, to: Float) {
+        if (random.nextFloat() > 0.75f) return
+        val phase = random.nextFloat() * 6.28f
+        var s = from + 6f
+        while (s < to - 4f) {
+            coins += Coin(s, 1.4f * sin((s - from) * 0.16f + phase), 0, 0.45f)
+            s += 2.4f
+        }
     }
 
     private fun normalPiece(length: Float, curvature: Float, slopeTarget: Float, gapChance: Float, d: Float) =

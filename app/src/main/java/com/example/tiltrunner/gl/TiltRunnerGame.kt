@@ -523,18 +523,64 @@ class TiltRunnerGame(
                 cap(b, uLb, uRb, -0.05f, 0f, pkR, pkG, pkB)
                 flat(a, uLa, uRa, b, uLb, uRb, 0.015f, pkR, pkG, pkB)
             }
+            // Vorder- und Hinterkante der Lücke: nur über die Breite der Lücke selbst (mit kleinem Rand),
+            // sodass zusammen mit den Seitenstreifen genau ein Rechteck um die Lücke entsteht
             if (!solidBefore) {
-                // Vorderkante vor der Lücke: rosa Streifen über die Breite, dazu eine rosa Kante an der Stirnfläche
-                cap(a, uLa, uRa, 0f, -THICKNESS, capR, capG, capB)
-                cap(a, uLa, uRa, -0.05f, 0f, pkR, pkG, pkB)
-                flat(a, uLa, uRa, b, uLb, uRb, 0.015f, pkR, pkG, pkB)
+                val k = gapSpans(t, lower, a.s - 0.25f, uLa, uRa)
+                if (k == 0) {
+                    gapEdgeA(a, b, uLa, uRa, capR, capG, capB, pkR, pkG, pkB)
+                } else {
+                    for (q in 0 until k) gapEdgeA(a, b, spanLo[q], spanHi[q], capR, capG, capB, pkR, pkG, pkB)
+                }
             }
             if (!solidAfter) {
-                cap(b, uLb, uRb, 0f, -THICKNESS, capR, capG, capB)
-                cap(b, uLb, uRb, -0.05f, 0f, pkR, pkG, pkB)
-                flat(a, uLa, uRa, b, uLb, uRb, 0.015f, pkR, pkG, pkB)
+                val k = gapSpans(t, lower, b.s + 0.25f, uLb, uRb)
+                if (k == 0) {
+                    gapEdgeB(a, b, uLb, uRb, capR, capG, capB, pkR, pkG, pkB)
+                } else {
+                    for (q in 0 until k) gapEdgeB(a, b, spanLo[q], spanHi[q], capR, capG, capB, pkR, pkG, pkB)
+                }
             }
         }
+    }
+
+    private val spanLo = FloatArray(8)
+    private val spanHi = FloatArray(8)
+
+    /** Bereiche von from..to, die an der Stelle s zu einer Lücke gehören, jeweils mit etwas Rand (für die Umrandung). */
+    private fun gapSpans(t: Track, lower: Boolean, s: Float, from: Float, to: Float): Int {
+        var n = 0
+        for (g in if (lower) t.lowGaps else t.gaps) {
+            if (s < g.s0 || s > g.s1) continue
+            val u0 = max(from, g.u0 - GAP_EDGE_W)
+            val u1 = min(to, g.u1 + GAP_EDGE_W)
+            if (u1 - u0 > MIN_PIECE && n < spanLo.size) {
+                spanLo[n] = u0
+                spanHi[n] = u1
+                n++
+            }
+        }
+        return n
+    }
+
+    /** Kante vor der Lücke (Ende der Bahn am Sample a): rosa Streifen oben und rosa Kante an der Stirnfläche. */
+    private fun gapEdgeA(
+        a: Sample, b: Sample, u0: Float, u1: Float,
+        cr: Float, cg: Float, cb: Float, pr: Float, pg: Float, pb: Float,
+    ) {
+        cap(a, u0, u1, 0f, -THICKNESS, cr, cg, cb)
+        cap(a, u0, u1, -0.05f, 0f, pr, pg, pb)
+        flat(a, u0, u1, b, u0, u1, 0.015f, pr, pg, pb)
+    }
+
+    /** Kante hinter der Lücke (Beginn der Bahn am Sample b). */
+    private fun gapEdgeB(
+        a: Sample, b: Sample, u0: Float, u1: Float,
+        cr: Float, cg: Float, cb: Float, pr: Float, pg: Float, pb: Float,
+    ) {
+        cap(b, u0, u1, 0f, -THICKNESS, cr, cg, cb)
+        cap(b, u0, u1, -0.05f, 0f, pr, pg, pb)
+        flat(a, u0, u1, b, u0, u1, 0.015f, pr, pg, pb)
     }
 
     // ------------------------------------------------------------------ Zeichnen: Hindernisse

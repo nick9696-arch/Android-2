@@ -125,14 +125,15 @@ class ChiptuneMusic {
 
     private fun updateTargets() {
         when (mood) {
-            MusicMood.READY -> { targetVolume = 0.30f; targetTempo = 0.80f }
+            // Die Musik soll im Hintergrund bleiben, die Effekte (Coins, Absturz) sind lauter
+            MusicMood.READY -> { targetVolume = 0.16f; targetTempo = 0.80f }
             MusicMood.COUNTDOWN -> {
                 val p = countdownProgress.coerceIn(0f, 1f)
-                targetVolume = 0.30f + 0.60f * p
+                targetVolume = 0.16f + 0.24f * p
                 targetTempo = 0.80f + 0.20f * p
             }
-            MusicMood.PLAYING -> { targetVolume = 1.0f; targetTempo = 1.0f }
-            MusicMood.GAME_OVER -> { targetVolume = 0.22f; targetTempo = 0.50f }
+            MusicMood.PLAYING -> { targetVolume = 0.42f; targetTempo = 1.0f }
+            MusicMood.GAME_OVER -> { targetVolume = 0.09f; targetTempo = 0.50f }
         }
     }
 
@@ -150,6 +151,8 @@ class ChiptuneMusic {
     }
 
     private fun square(phase: Float): Float = if (phase - floor(phase) < 0.5f) 1f else -1f
+
+    private fun triangle(phase: Float): Float = 4f * kotlin.math.abs(phase - floor(phase + 0.5f)) - 1f
 
     private fun pulse(phase: Float, duty: Float): Float = if (phase - floor(phase) < duty) 1f else -1f
 
@@ -172,24 +175,24 @@ class ChiptuneMusic {
         // Bass: Achtel, in jedem zweiten Takt-Halbteil mit Oktavsprung
         if (s16 % 2 == 0) {
             val octave = if (s16 % 8 == 6) 2f else 1f
-            music += square(ROOTS[bar] * octave * pitch * t) * exp(-t * 6f) * attack * 0.20f
+            music += triangle(ROOTS[bar] * octave * pitch * t) * exp(-t * 5f) * attack * 0.30f
         }
 
         // Arpeggio über den Akkord, bei hohem Tempo eine Oktave höher in jeder zweiten Takthälfte
         val high = if (inten > 0.5f && (s16 / 8) % 2 == 1) 2f else 1f
         val noteFreq = CHORDS[bar][ARP[s16 % 8]] * high * pitch
-        music += pulse(noteFreq * t, 0.25f) * exp(-t * 9f) * attack * (0.09f + 0.06f * inten)
+        music += pulse(noteFreq * t, 0.25f) * exp(-t * 11f) * attack * (0.045f + 0.03f * inten)
 
         // Schlagzeug
         if (s16 % 4 == 0) {
             val phase = 2f * PI.toFloat() * (45f * t + 90f * (1f - exp(-40f * t)) / 40f)
-            music += sin(phase) * exp(-t * 16f) * 0.38f
+            music += sin(phase) * exp(-t * 16f) * 0.30f
         }
         if (s16 == 4 || s16 == 12) {
-            music += (noise * exp(-t * 28f) * 0.5f + sin(2f * PI.toFloat() * 185f * t) * exp(-t * 35f) * 0.4f) * 0.26f
+            music += (noise * exp(-t * 28f) * 0.5f + sin(2f * PI.toFloat() * 185f * t) * exp(-t * 35f) * 0.4f) * 0.14f
         }
         if (s16 % 2 == 1 || inten > 0.5f) {
-            music += noise * exp(-t * 90f) * (if (s16 % 2 == 1) 0.09f else 0.05f)
+            music += noise * exp(-t * 90f) * (if (s16 % 2 == 1) 0.04f else 0.02f)
         }
 
         var out = music * volume
@@ -249,7 +252,7 @@ class ChiptuneMusic {
 
     private companion object {
         const val SAMPLE_RATE = 22050
-        const val BPM = 150
+        const val BPM = 124
         const val BUFFER = 512
         const val MAX_VOICES = 8
         const val STEP_SECONDS = 60f / BPM / 4f // 16tel-Note

@@ -28,7 +28,7 @@ class GameWorldTest {
      */
     private fun pilot(w: GameWorld, jumping: Boolean = true, throttle: Float = -1f): GameInput {
         w.track.frame(w.s, frame)
-        val centrifugal = if (frame.banked) 0f else frame.curvature * w.speed * w.speed
+        val centrifugal = frame.curvature * w.speed * w.speed * (if (frame.banked) GameWorld.BANK_RELIEF else 1f)
 
         // Zielspur: in Abzweigungen die weiterführende Spur, sonst die Mitte
         var target = w.track.targetU(w.s + 4f)
@@ -174,7 +174,7 @@ class GameWorldTest {
             if (w.gameOver) continue
             while (w.s < block.s + 2f && !w.gameOver) {
                 w.track.frame(w.s, frame)
-                val centrifugal = if (frame.banked) 0f else frame.curvature * w.speed * w.speed
+                val centrifugal = frame.curvature * w.speed * w.speed * (if (frame.banked) GameWorld.BANK_RELIEF else 1f)
                 val steer = ((centrifugal + (block.u - w.u) * 12f) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
                 w.update(1f / 60f, GameInput(throttle = -1f, steer = steer))
             }
@@ -420,6 +420,49 @@ class GameWorldTest {
         assertTrue(kotlin.math.abs(base.speed - GameWorld.MIN_SPEED) < 0.1f)
         assertTrue("Zurücklehnen bremst unter das Grundtempo", back.speed >= GameWorld.MIN_SPEED - 0.01f)
         assertTrue(fast.speed > base.speed + 2f)
+    }
+
+    @Test
+    fun fastBallStillFallsIntoGaps() {
+        var tested = 0
+        for (seed in 1..10) {
+            val w = GameWorld(Random(seed))
+            w.track.ensure(2000f)
+            val gap = w.track.gaps.firstOrNull { it.full && it.s0 < 900f } ?: continue
+            // Mit Höchsttempo ohne zu springen auf die Lücke zufahren
+            var time = 0f
+            while (w.s < gap.s1 + 2f && !w.gameOver && time < 200f) {
+                w.update(1f / 60f, pilot(w, jumping = false, throttle = 1f)); time += 1f / 60f
+            }
+            if (w.gameOver && w.s < gap.s0 - 2f) continue // schon vorher an etwas anderem gescheitert
+            assertTrue("Seed $seed: Kugel ist bei Tempo ${w.speed} über die Lücke gekommen",
+                w.gameOver || !w.grounded || w.y < w.track.mainOffsetAt(w.s) - 0.3f)
+            tested++
+        }
+        assertTrue("Keine Lücke getestet", tested > 0)
+    }
+
+    @Test
+    fun rondellNeedsActiveSteering() {
+        var tested = 0
+        for (seed in 1..10) {
+            val w = GameWorld(Random(seed))
+            w.track.ensure(2500f)
+            // Erste Rechts- oder Linkskurve im Rondell
+            val curve = (0 until 5000).map { w.track.sampleAtIndex(it) }
+                .firstOrNull { it.banked && kotlin.math.abs(it.curvature) > 0.06f && it.s < 1200f } ?: continue
+            var time = 0f
+            while (w.s < curve.s - 5f && !w.gameOver && time < 400f) {
+                w.update(1f / 60f, pilot(w)); time += 1f / 60f
+            }
+            if (w.gameOver) continue
+            // Im Rondell nicht mehr lenken: die Fliehkraft trägt die Kugel hinaus
+            time = 0f
+            while (time < 10f && !w.gameOver) { w.update(1f / 60f, GameInput(throttle = -1f)); time += 1f / 60f }
+            assertTrue("Seed $seed: Kugel blieb ohne Lenken im Rondell", w.gameOver)
+            tested++
+        }
+        assertTrue("Kein Rondell getestet", tested > 0)
     }
 
     @Test

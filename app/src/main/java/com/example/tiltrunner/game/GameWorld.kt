@@ -51,6 +51,7 @@ class GameWorld(random: Random = Random.Default) {
     var deathProgress = 0f; private set
 
     private var vh = 0f
+    private var fallFrom = Float.NaN // Höhe der Bahn, von der die Kugel gerade abgerollt ist
     private var lockedSpeed = 0f // Tempo, das während eines Sprungs gehalten wird (0 = nicht gesperrt)
     private var jumpBuffer = 0f // merkt sich einen Sprungwunsch kurz, falls er einen Moment zu früh kommt
     private var gravity = FALL_GRAVITY
@@ -69,28 +70,26 @@ class GameWorld(random: Random = Random.Default) {
         track.frame(s, f)
         inRondell = f.banked
 
-        // Tempo: Neigung nach vorn = schneller, zurück = langsamer. Im Rondell rollt die Kugel von allein.
+        // Tempo: Grundtempo ist 70 km/h, Zurücklehnen bremst nicht darunter. Nur nach vorn neigen beschleunigt.
+        // Beschleunigt wird zügig, abgebremst (Gas wegnehmen) sanft.
         time += d
         val throttle = input.throttle.coerceIn(-1f, 1f)
         val target = if (lockedSpeed > 0f) {
             lockedSpeed
-        } else if (inRondell) {
-            RONDELL_SPEED
         } else {
-            // Grundtempo ist 70 km/h, Zurücklehnen bremst nicht darunter. Nur nach vorn neigen beschleunigt.
             MIN_SPEED + (MAX_SPEED - MIN_SPEED) * (1f + difficulty) * max(0f, throttle)
         }
-        if (lockedSpeed > 0f) speed = lockedSpeed else speed += (target - speed) * min(1f, d * SPEED_RESPONSE)
+        val rate = if (target > speed) SPEED_RESPONSE_UP else SPEED_RESPONSE_DOWN
+        if (lockedSpeed > 0f) speed = lockedSpeed else speed += (target - speed) * min(1f, d * rate)
         s += speed * d
         // Schneller fahren bringt mehr Punkte
         points += speed * speed * d / 40f
         rollAngle += speed * d / BALL_RADIUS
 
         // Seitlich: Neigung beschleunigt, Dämpfung bremst. In Kurven drückt die Fliehkraft nach außen
-        // (Rechtskurve = nach links); im schrägen Rondell hebt sich das auf und die Schale hält die Kugel mittig.
-        val steerGain = if (inRondell) 0.3f else 1f
-        var a = input.steer.coerceIn(-1f, 1f) * STEER_ACCEL * steerGain - vu * LATERAL_DAMPING
-        a -= if (inRondell) u * 2f else f.curvature * speed * speed
+        // (Rechtskurve = nach links). Die Schräglage im Rondell mildert das, man muss aber selbst lenken.
+        var a = input.steer.coerceIn(-1f, 1f) * STEER_ACCEL - vu * LATERAL_DAMPING
+        a -= f.curvature * speed * speed * (if (inRondell) BANK_RELIEF else 1f)
         vu += a * d
         u += vu * d
 
@@ -109,6 +108,7 @@ class GameWorld(random: Random = Random.Default) {
 
         // Vertikal: Schwerkraft, dann Landung auf der obersten Bahn, die die Kugel von oben durchquert hat
         val prevY = y
+        val wasGrounded = grounded
         vh -= gravity * d
         y += vh * d
         if (vh <= 0f) {
@@ -122,7 +122,11 @@ class GameWorld(random: Random = Random.Default) {
                 groundLevel = best
                 gravity = FALL_GRAVITY
                 lockedSpeed = 0f
+                fallFrom = Float.NaN
             } else {
+                // Von der Kante gerollt: ab jetzt zählt nur eine Bahn, die deutlich tiefer liegt. Sonst würde die
+                // Kugel bei hohem Tempo auf der anderen Seite einer Lücke wieder aufsetzen, bevor sie gefallen ist.
+                if (wasGrounded) fallFrom = groundLevel
                 grounded = false
             }
         } else {
@@ -145,6 +149,7 @@ class GameWorld(random: Random = Random.Default) {
     /** Eine Bahn auf Höhe level trägt die Kugel, wenn sie von oben (höchstens STEP darunter) kam und jetzt darunter ist. */
     private fun considerSupport(best: Float, level: Float, prevY: Float): Float {
         if (level > prevY + STEP || level < y) return best
+        if (!fallFrom.isNaN() && level > fallFrom - FALL_CATCH_DEPTH) return best
         return if (best.isNaN() || level > best) level else best
     }
 
@@ -213,8 +218,9 @@ class GameWorld(random: Random = Random.Default) {
     companion object {
         const val MIN_SPEED = 70f / 3.6f // Grundtempo: 70 km/h
         const val MAX_SPEED = 110f / 3.6f // Höchsttempo ohne Schwierigkeitszuschlag
-        const val SPEED_RESPONSE = 12f
-        const val RONDELL_SPEED = 80f / 3.6f
+        const val SPEED_RESPONSE_UP = 12f
+        const val SPEED_RESPONSE_DOWN = 2.2f
+        const val BANK_RELIEF = 0.45f // Anteil der Fliehkraft, der in der schrägen Rondell-Bahn übrig bleibt
         const val STEER_ACCEL = 28f
         const val LATERAL_DAMPING = 5.5f
         const val JUMP_ALLOW_RANGE = 22f
@@ -223,7 +229,8 @@ class GameWorld(random: Random = Random.Default) {
         const val JUMP_HEIGHT = 1.1f
         const val FALL_GRAVITY = 25f
         const val FALL_DEATH_DEPTH = -6f
-        const val STEP = 0.35f
+        const val STEP = 0.1f
+        const val FALL_CATCH_DEPTH = 0.5f
         const val BALL_RADIUS = 0.22f
         const val COIN_PICKUP_RADIUS = 0.8f
         const val COIN_POINTS = 50
