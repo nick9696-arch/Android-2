@@ -71,13 +71,6 @@ class TiltRunnerGame(
     private var lastShieldBreaks = 0
     private var lastBoosts = 0
     private var bankedCoins = 0 // Coins dieses Laufs, die schon aufs Konto gebucht sind
-
-    // Einblendung in der Bildmitte (Bonus eingesammelt, Abschnitt kommt)
-    private var bannerTitle = ""
-    private var bannerSub = ""
-    private var bannerTime = 0f
-    private val bannerColor = FloatArray(3)
-    private var announced: Zone? = null
     private var lastLaunches = 0
     private var lastSmashes = 0
     private val sides = intArrayOf(-1, 1)
@@ -221,8 +214,6 @@ class TiltRunnerGame(
                     lastShieldBreaks = 0
                     lastBoosts = 0
                     bankedCoins = 0
-                    bannerTime = 0f
-                    announced = null
                     lastLaunches = 0
                     lastSmashes = 0
                     resetHistory()
@@ -240,25 +231,11 @@ class TiltRunnerGame(
                     lastCoinTime = animTime
                     music.playCoin(coinCombo)
                 }
-                if (world.powerUpsCollected > lastPowerCount) {
-                    lastPowerCount = world.powerUpsCollected
-                    music.playPower()
-                    world.lastPower?.let { announcePower(it) }
-                }
-                if (world.shieldBreaks > lastShieldBreaks) {
-                    lastShieldBreaks = world.shieldBreaks
-                    music.playShieldBreak()
-                    banner("SCHILD HAT GEHALTEN", "", 0.25f, 0.85f, 1f)
-                }
+                if (world.powerUpsCollected > lastPowerCount) { lastPowerCount = world.powerUpsCollected; music.playPower() }
+                if (world.shieldBreaks > lastShieldBreaks) { lastShieldBreaks = world.shieldBreaks; music.playShieldBreak() }
                 if (world.smashes > lastSmashes) { lastSmashes = world.smashes; music.playShieldBreak() }
-                if (world.boostsTaken > lastBoosts) {
-                    lastBoosts = world.boostsTaken
-                    music.playBoost()
-                    banner("BOOST!", "", 1f, 0.8f, 0.15f)
-                }
+                if (world.boostsTaken > lastBoosts) { lastBoosts = world.boostsTaken; music.playBoost() }
                 if (world.launches > lastLaunches) { lastLaunches = world.launches; music.playLaunch() }
-                announceZones()
-                bannerTime = max(0f, bannerTime - dt)
                 if (world.gameOver) {
                     music.playDeath()
                     // Coins dieses Laufs aufs Konto buchen, dann ggf. Weiterspielen anbieten
@@ -277,7 +254,6 @@ class TiltRunnerGame(
                     } else if (settings.spendCoins(reviveCost())) {
                         world.revive()
                         resetHistory()
-                        bannerTime = 0f
                         setPhase(Phase.RESUME)
                     } else {
                         finishRun()
@@ -312,37 +288,7 @@ class TiltRunnerGame(
         setPhase(Phase.GAME_OVER)
     }
 
-    private fun banner(title: String, sub: String, r: Float, g: Float, b: Float) {
-        bannerTitle = title
-        bannerSub = sub
-        bannerColor[0] = r; bannerColor[1] = g; bannerColor[2] = b
-        bannerTime = BANNER_SECONDS
-    }
-
-    private fun announcePower(k: PowerKind) {
-        powerColor(k, pc)
-        when (k) {
-            PowerKind.MAGNET -> banner("MAGNET", "ZIEHT COINS AN", pc[0], pc[1], pc[2])
-            PowerKind.SHIELD -> banner("SCHILD", "FAENGT EINEN CRASH AB", pc[0], pc[1], pc[2])
-            PowerKind.TURBO -> banner("TURBO", "RAST DURCH ALLES", pc[0], pc[1], pc[2])
-            PowerKind.DOUBLE -> banner("COINS X2", "COINS ZAEHLEN DOPPELT", pc[0], pc[1], pc[2])
-        }
-    }
-
-    /** Kündigt besondere Abschnitte kurz vorher an, mit einem Tipp, was zu tun ist. */
-    private fun announceZones() {
-        val z = world.track.zones.firstOrNull {
-            it.kind != ZoneKind.BOOST && it !== announced && it.s0 - world.s in -2f..ANNOUNCE_AHEAD
-        } ?: return
-        announced = z
-        when (z.kind) {
-            ZoneKind.TUNNEL -> banner("TUNNEL", "WAENDE HOCHFAHREN", 1f, 0.3f, 0.75f)
-            ZoneKind.CRUMBLE -> banner("BAHN BROECKELT", "VOLLGAS GEBEN!", 1f, 0.3f, 0.2f)
-            ZoneKind.TILT -> banner("KIPPBAHN", "GEGENHALTEN!", 1f, 0.6f, 0.15f)
-            ZoneKind.RAMP -> banner("SCHANZE", "MITTIG DRAUFFAHREN", 1f, 0.9f, 0.2f)
-            ZoneKind.BOOST -> {}
-        }
-    }
+    private var camU = 0f
 
     private fun setPhase(p: Phase) {
         phase = p
@@ -396,7 +342,13 @@ class TiltRunnerGame(
         camLevel += (levelTarget - camLevel) * min(1f, dt * 4f)
         val hop = if (world.grounded) 0f else (world.y - world.groundLevel).coerceIn(-1.5f, 3f)
 
-        val camU = u * 0.5f
+        // Seitlich folgt die Kamera der Kugel zur Hälfte. Weit außerhalb der Hauptbahn (Landebahnen,
+        // Diagonalbahnen) fast ganz, sonst wäre die Kugel am Bildrand.
+        val inTube = t.zoneAt(world.s, ZoneKind.TUNNEL) != null
+        val au = abs(u)
+        val wantU = if (inTube || au <= CAM_FOLLOW_FROM) u * 0.5f else
+            (if (u > 0f) 1f else -1f) * (CAM_FOLLOW_FROM * 0.5f + (au - CAM_FOLLOW_FROM) * 0.85f)
+        camU += (wantU - camU) * min(1f, dt * 5f)
         val baseX = ballFrame.x + ballFrame.rightX * camU
         val baseZ = ballFrame.z + ballFrame.rightZ * camU
         val baseY = ballFrame.y - ballFrame.bank * camU + camLevel
@@ -1424,45 +1376,174 @@ class TiltRunnerGame(
             havePrev = true
         }
 
-        // Schild (cyan) und Magnet (rot, pulsierend) als leuchtende Ringe um die Kugel
-        if (world.hasShield) glowRing(ballX, ballY, ballZ, ballR * 2.1f, 0.06f, 0.25f, 0.85f, 1f, 0.55f)
-        if (world.magnetTime > 0f) {
-            val pulse = 0.5f + 0.5f * sin(animTime * 8f)
-            glowRing(ballX, ballY, ballZ, ballR * (2.6f + 0.6f * pulse), 0.05f, 1f, 0.25f, 0.3f, 0.35f + 0.3f * pulse)
-        }
+        if (world.hasShield) drawShield()
+        if (world.magnetTime > 0f) drawMagnet()
 
         gfx.end()
         Gdx.gl.glDepthMask(true)
         Gdx.gl.glDisable(GL20.GL_BLEND)
     }
 
-    /** Leuchtender Ring um einen Punkt, zur Kamera gedreht (additiv). */
-    private fun glowRing(cx: Float, cy: Float, cz: Float, radius: Float, thick: Float, r: Float, g: Float, b: Float, a: Float) {
-        val dir = camera.direction
-        val up = camera.up
-        var rx = dir.y * up.z - dir.z * up.y
-        var ry = dir.z * up.x - dir.x * up.z
-        var rz = dir.x * up.y - dir.y * up.x
-        val rl = sqrt(rx * rx + ry * ry + rz * rz).coerceAtLeast(1e-4f)
-        rx /= rl; ry /= rl; rz /= rl
-        val segs = 28
-        ensureRoom(segs * 6)
-        for (i in 0 until segs) {
-            val a0 = (2.0 * PI * i / segs).toFloat()
-            val a1 = (2.0 * PI * (i + 1) / segs).toFloat()
-            val c0 = cos(a0); val s0 = sin(a0); val c1 = cos(a1); val s1 = sin(a1)
-            val ri = radius - thick
-            val ro = radius + thick
-            fun px(c: Float, s: Float, rr: Float) = cx + (rx * c + up.x * s) * rr
-            fun py(c: Float, s: Float, rr: Float) = cy + (ry * c + up.y * s) * rr
-            fun pz(c: Float, s: Float, rr: Float) = cz + (rz * c + up.z * s) * rr
-            vertA(px(c0, s0, ri), py(c0, s0, ri), pz(c0, s0, ri), r, g, b, a)
-            vertA(px(c0, s0, ro), py(c0, s0, ro), pz(c0, s0, ro), r, g, b, a)
-            vertA(px(c1, s1, ro), py(c1, s1, ro), pz(c1, s1, ro), r, g, b, a)
-            vertA(px(c0, s0, ri), py(c0, s0, ri), pz(c0, s0, ri), r, g, b, a)
-            vertA(px(c1, s1, ro), py(c1, s1, ro), pz(c1, s1, ro), r, g, b, a)
-            vertA(px(c1, s1, ri), py(c1, s1, ri), pz(c1, s1, ri), r, g, b, a)
+    /**
+     * Schild: eine gewölbte Energiewand aus Sechsecken vor der Kugel, quer zur Fahrtrichtung.
+     * Ein Punkt auf dem Schild liegt bei Winkel a (seitlich) und Höhe v um die Kugel herum.
+     */
+    private fun drawShield() {
+        val f = ballFrame
+        val r = SHIELD_RADIUS
+        val cols = 10
+        val rows = 4
+        val spanA = 1.15f // halber Öffnungswinkel
+        val v0 = -0.25f
+        val v1 = 0.75f
+        fun sx(a: Float, v: Float) = ballX + (f.dirX * cos(a) + f.rightX * sin(a)) * r * (1f - 0.12f * v * v)
+        fun sz(a: Float, v: Float) = ballZ + (f.dirZ * cos(a) + f.rightZ * sin(a)) * r * (1f - 0.12f * v * v)
+        fun sy(v: Float) = ballY + v
+        val shimmer = 0.75f + 0.25f * sin(animTime * 5f)
+        ensureRoom(cols * rows * 6 + cols * 12 + rows * cols * 6 + 12)
+        // Fläche: zart, nach oben etwas heller
+        for (i in 0 until cols) for (j in 0 until rows) {
+            val a0 = -spanA + 2f * spanA * i / cols
+            val a1 = -spanA + 2f * spanA * (i + 1) / cols
+            val w0 = v0 + (v1 - v0) * j / rows
+            val w1 = v0 + (v1 - v0) * (j + 1) / rows
+            val edge = 1f - abs((a0 + a1) / 2f) / spanA
+            val al = (0.13f + 0.14f * edge) * shimmer
+            vertA(sx(a0, w0), sy(w0), sz(a0, w0), 0.25f, 0.8f, 1f, al)
+            vertA(sx(a1, w0), sy(w0), sz(a1, w0), 0.25f, 0.8f, 1f, al)
+            vertA(sx(a1, w1), sy(w1), sz(a1, w1), 0.25f, 0.8f, 1f, al)
+            vertA(sx(a0, w0), sy(w0), sz(a0, w0), 0.25f, 0.8f, 1f, al)
+            vertA(sx(a1, w1), sy(w1), sz(a1, w1), 0.25f, 0.8f, 1f, al)
+            vertA(sx(a0, w1), sy(w1), sz(a0, w1), 0.25f, 0.8f, 1f, al)
         }
+        // Wabenmuster: versetzte Zickzack-Linien
+        val lw = 0.03f
+        fun seg(a0: Float, w0: Float, a1: Float, w1: Float, al: Float) {
+            vertA(sx(a0, w0), sy(w0) - lw, sz(a0, w0), 0.5f, 0.95f, 1f, al)
+            vertA(sx(a1, w1), sy(w1) - lw, sz(a1, w1), 0.5f, 0.95f, 1f, al)
+            vertA(sx(a1, w1), sy(w1) + lw, sz(a1, w1), 0.5f, 0.95f, 1f, al)
+            vertA(sx(a0, w0), sy(w0) - lw, sz(a0, w0), 0.5f, 0.95f, 1f, al)
+            vertA(sx(a1, w1), sy(w1) + lw, sz(a1, w1), 0.5f, 0.95f, 1f, al)
+            vertA(sx(a0, w0), sy(w0) + lw, sz(a0, w0), 0.5f, 0.95f, 1f, al)
+        }
+        for (j in 0..rows) {
+            val w = v0 + (v1 - v0) * j / rows
+            for (i in 0 until cols) {
+                val a0 = -spanA + 2f * spanA * i / cols
+                val a1 = -spanA + 2f * spanA * (i + 1) / cols
+                val zig = if ((i + j) % 2 == 0) 0.06f else -0.06f
+                val bright = if (j == 0 || j == rows) 1f else 0.55f
+                seg(a0, w - zig, a1, w + zig, bright * shimmer)
+            }
+        }
+        // Leuchtende Seitenkanten
+        for (side in sides) {
+            val a = side * spanA
+            for (j in 0 until rows) {
+                val w0 = v0 + (v1 - v0) * j / rows
+                val w1 = v0 + (v1 - v0) * (j + 1) / rows
+                val da = 0.04f * side
+                vertA(sx(a - da, w0), sy(w0), sz(a - da, w0), 0.5f, 0.95f, 1f, 0.85f * shimmer)
+                vertA(sx(a, w0), sy(w0), sz(a, w0), 0.5f, 0.95f, 1f, 0.85f * shimmer)
+                vertA(sx(a, w1), sy(w1), sz(a, w1), 0.5f, 0.95f, 1f, 0.85f * shimmer)
+                vertA(sx(a - da, w0), sy(w0), sz(a - da, w0), 0.5f, 0.95f, 1f, 0.85f * shimmer)
+                vertA(sx(a, w1), sy(w1), sz(a, w1), 0.5f, 0.95f, 1f, 0.85f * shimmer)
+                vertA(sx(a - da, w1), sy(w1), sz(a - da, w1), 0.5f, 0.95f, 1f, 0.85f * shimmer)
+            }
+        }
+    }
+
+    /**
+     * Magnet: ein schwebender Hufeisenmagnet über der Kugel, die offene Seite nach vorn. Von angezogenen
+     * Coins laufen rot-weiße Kraftstrahlen zu den Polen.
+     */
+    private fun drawMagnet() {
+        val f = ballFrame
+        val cx = ballX + f.dirX * 0.15f
+        val cz = ballZ + f.dirZ * 0.15f
+        val bob = 0.05f * sin(animTime * 4f)
+        val cy = ballY + ballR + 0.4f + bob
+        val ro = 0.36f
+        val ri = 0.2f
+        val legs = 0.22f // gerade Schenkel nach vorn
+        val thick = 0.14f
+        val segs = 12
+        val pulse = 0.5f + 0.5f * sin(animTime * 9f)
+        ensureRoom(segs * 24 + 4 * 24 + 400)
+        // Punkt in der Ebene des Magneten: a = nach vorn, b = nach rechts, h = Höhe
+        fun mx(a: Float, b: Float) = cx + f.dirX * a + f.rightX * b
+        fun mz(a: Float, b: Float) = cz + f.dirZ * a + f.rightZ * b
+        fun band(a0: Float, b0: Float, a1: Float, b1: Float, a2: Float, b2: Float, a3: Float, b3: Float, r: Float, g: Float, bl: Float) {
+            for (hh in floatArrayOf(cy, cy + thick)) {
+                val al = if (hh == cy) 0.55f else 0.95f
+                vertA(mx(a0, b0), hh, mz(a0, b0), r, g, bl, al); vertA(mx(a1, b1), hh, mz(a1, b1), r, g, bl, al); vertA(mx(a2, b2), hh, mz(a2, b2), r, g, bl, al)
+                vertA(mx(a0, b0), hh, mz(a0, b0), r, g, bl, al); vertA(mx(a2, b2), hh, mz(a2, b2), r, g, bl, al); vertA(mx(a3, b3), hh, mz(a3, b3), r, g, bl, al)
+            }
+            // Außenkante senkrecht, damit der Magnet Volumen hat
+            vertA(mx(a1, b1), cy, mz(a1, b1), r * 0.7f, g * 0.7f, bl * 0.7f, 0.7f); vertA(mx(a2, b2), cy, mz(a2, b2), r * 0.7f, g * 0.7f, bl * 0.7f, 0.7f); vertA(mx(a2, b2), cy + thick, mz(a2, b2), r * 0.7f, g * 0.7f, bl * 0.7f, 0.7f)
+            vertA(mx(a1, b1), cy, mz(a1, b1), r * 0.7f, g * 0.7f, bl * 0.7f, 0.7f); vertA(mx(a2, b2), cy + thick, mz(a2, b2), r * 0.7f, g * 0.7f, bl * 0.7f, 0.7f); vertA(mx(a1, b1), cy + thick, mz(a1, b1), r * 0.7f, g * 0.7f, bl * 0.7f, 0.7f)
+        }
+        // Bogen hinten (rot)
+        for (i in 0 until segs) {
+            val t0 = (PI / 2 + PI * i / segs).toFloat()
+            val t1 = (PI / 2 + PI * (i + 1) / segs).toFloat()
+            band(cos(t0) * ri, sin(t0) * ri, cos(t0) * ro, sin(t0) * ro, cos(t1) * ro, sin(t1) * ro, cos(t1) * ri, sin(t1) * ri, 1f, 0.15f, 0.2f)
+        }
+        // Schenkel nach vorn: erst rot, dann weiße Pole
+        for (side in sides) {
+            val bIn = side * ri
+            val bOut = side * ro
+            band(0f, bIn, 0f, bOut, legs * 0.45f, bOut, legs * 0.45f, bIn, 1f, 0.15f, 0.2f)
+            band(legs * 0.45f, bIn, legs * 0.45f, bOut, legs, bOut, legs, bIn, 0.95f, 0.95f, 1f)
+        }
+        // Kraftstrahlen von angezogenen Coins zum Magneten
+        val t = world.track
+        val bf = obsFrame
+        var beams = 0
+        for (c in t.coins) {
+            if (!c.attracted || c.taken || beams >= 12) continue
+            t.frame(c.s, bf)
+            val off = when (c.layer) {
+                0 -> t.mainOffsetAt(c.s)
+                1 -> t.lowerOffsetAt(c.s)
+                else -> t.sideOffsetAt(c.s)
+            }
+            val main = t.mainOffsetAt(c.s)
+            trackPoint(bf, c.s, c.u, off - main + c.h, main)
+            val side = if (c.u >= world.u) 1f else -1f
+            beam(tpX, tpY, tpZ, mx(legs, side * (ri + ro) / 2f), cy + thick / 2f, mz(legs, side * (ri + ro) / 2f), 0.035f, 1f, 0.35f + 0.4f * pulse, 0.45f, 0.65f)
+            beams++
+        }
+        // Feldlinien vor dem Magneten: pulsierende Bögen, die nach vorn laufen
+        for (k in 0..2) {
+            val ph = ((animTime * 1.6f + k / 3f) % 1f)
+            val dist = legs + 0.2f + ph * 1.6f
+            val wdt = (ri + ro) / 2f + ph * 0.9f
+            val al = 0.5f * (1f - ph)
+            val n = 8
+            for (i in 0 until n) {
+                val q0 = -1f + 2f * i / n
+                val q1 = -1f + 2f * (i + 1) / n
+                val a0 = dist + 0.35f * (1f - q0 * q0)
+                val a1 = dist + 0.35f * (1f - q1 * q1)
+                beam(mx(a0, q0 * wdt), cy + thick / 2f, mz(a0, q0 * wdt), mx(a1, q1 * wdt), cy + thick / 2f, mz(a1, q1 * wdt), 0.025f, 1f, 0.3f, 0.4f, al)
+            }
+        }
+    }
+
+    /** Leuchtender Strahl zwischen zwei Punkten, zur Kamera gedreht (additiv). */
+    private fun beam(x0: Float, y0: Float, z0: Float, x1: Float, y1: Float, z1: Float, wdt: Float, r: Float, g: Float, b: Float, a: Float) {
+        val dx = x1 - x0; val dy = y1 - y0; val dz = z1 - z0
+        val vx = camera.direction.x; val vy = camera.direction.y; val vz = camera.direction.z
+        var nx = dy * vz - dz * vy
+        var ny = dz * vx - dx * vz
+        var nz = dx * vy - dy * vx
+        val l = sqrt(nx * nx + ny * ny + nz * nz)
+        if (l < 1e-5f) return
+        nx = nx / l * wdt; ny = ny / l * wdt; nz = nz / l * wdt
+        ensureRoom(6)
+        vertA(x0 - nx, y0 - ny, z0 - nz, r, g, b, a); vertA(x0 + nx, y0 + ny, z0 + nz, r, g, b, a); vertA(x1 + nx, y1 + ny, z1 + nz, r, g, b, a)
+        vertA(x0 - nx, y0 - ny, z0 - nz, r, g, b, a); vertA(x1 + nx, y1 + ny, z1 + nz, r, g, b, a); vertA(x1 - nx, y1 - ny, z1 - nz, r, g, b, a)
     }
 
     // Farbe der Lichtwand: Neongelb an der Kugel (im Turbo Orange), nach hinten entsättigt (m = 0 an der Kugel, 1 am Ende)
@@ -1704,13 +1785,6 @@ class TiltRunnerGame(
             if (world.hasShield) powerLine("SCHILD", 0f, 0.25f, 0.85f, 1f)
             if (world.boostTime > 0f) powerLine("BOOST", world.boostTime, 1f, 0.8f, 0.15f)
             if (world.invulnTime > 0f && world.revives > 0 && world.turboTime <= 0f) powerLine("GESCHUETZT", world.invulnTime, 0.9f, 0.9f, 1f)
-            // Einblendung: Bonus eingesammelt oder Abschnitt voraus
-            if (bannerTime > 0f) {
-                val grow = min(1f, (BANNER_SECONDS - bannerTime) * 8f) // kurz aufpoppen
-                val size = min(px * 2.6f, w * 0.9f / (bannerTitle.length * 6f)) * (0.6f + 0.4f * grow)
-                textC(bannerTitle, w / 2f, h * 0.64f, size, bannerColor[0], bannerColor[1], bannerColor[2])
-                if (bannerSub.isNotEmpty()) textC(bannerSub, w / 2f, h * 0.64f - 14f * px, px * 1.05f, 1f, 1f, 1f)
-            }
             // Tempo unten rechts
             textR("${(world.speed * 3.6f).toInt()} KM/H", w - margin, h * 0.03f, px * 0.9f, 0.7f, 0.8f, 0.9f)
         } else {
@@ -1802,15 +1876,15 @@ class TiltRunnerGame(
         const val MAX_VERTICES = 40000
         const val COUNTDOWN_SECONDS = 2.5f
         const val CONTINUE_SECONDS = 6f
+        const val SHIELD_RADIUS = 0.75f
         const val RESUME_SECONDS = 2f
         const val DECLINE_ZONE = 0.2f // unterer Bildschirmteil: "Nein danke"
         const val REVIVE_COST = 500
-        const val BANNER_SECONDS = 2.2f
-        const val ANNOUNCE_AHEAD = 45f
 
         const val CAM_BACK = 7f
         const val CAM_AHEAD = 6f
         const val CAM_HEIGHT = 3.4f
+        const val CAM_FOLLOW_FROM = 2.2f
         const val HEADING_LOOKAHEAD = 7f
         const val RONDELL_CAM_BACK = 4.5f
         const val RONDELL_CAM_AHEAD = 0.5f

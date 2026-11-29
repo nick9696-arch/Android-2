@@ -49,6 +49,17 @@ class GameWorldTest {
             if (!best.isNaN()) target = best
         }
 
+        // Im Flug über Landebahnen (hinter einer Schanze): zur nächsten Landebahn lenken
+        if (!w.grounded && w.track.hasDeckAt(w.s) && !w.track.isSolid(w.s + 8f, w.u)) {
+            val n = w.track.lowerLanesAt(w.s + 15f, laneLo, laneHi)
+            var best = Float.NaN
+            for (k in 0 until n) {
+                val c = (laneLo[k] + laneHi[k]) / 2f
+                if (best.isNaN() || kotlin.math.abs(c - w.u) < kotlin.math.abs(best - w.u)) best = c
+            }
+            if (!best.isNaN()) target = best
+        }
+
         // Teil-Lücke voraus, die auf der Zielspur liegt: auf der freien Seite vorbeifahren
         val partial = if (w.track.isOnLower(w.s, w.groundLevel)) null else w.track.gaps
             .filter { !it.full && it.s1 > w.s && it.s0 - w.s < 36f && target in (it.u0 - 0.9f)..(it.u1 + 0.9f) }
@@ -87,7 +98,7 @@ class GameWorldTest {
         }
 
         // Nie weiter hinaus als die Bahn in 3 m Entfernung breit ist
-        if (!w.track.isOnLower(w.s, w.groundLevel)) {
+        if (!w.track.isOnLower(w.s, w.groundLevel) && w.grounded) {
             val reachMin = w.track.uMinAt(w.s + 3f) + 0.5f
             val reachMax = w.track.uMaxAt(w.s + 3f) - 0.5f
             if (reachMin < reachMax) target = target.coerceIn(reachMin, reachMax)
@@ -340,7 +351,7 @@ class GameWorldTest {
             val w = GameWorld(Random(seed))
             val t = w.track
             t.ensure(3000f)
-            val deck = t.decks.firstOrNull { it.s0 < 2500f } ?: continue
+            val deck = t.decks.firstOrNull { it.s0 < 2500f && !isLeap(t, it) } ?: continue
             var time = 0f
             while (w.s < deck.s1 + 25f && !w.gameOver && time < 600f) {
                 w.update(1f / 60f, pilot(w)); time += 1f / 60f
@@ -545,7 +556,7 @@ class GameWorldTest {
         for (seed in 1..12) {
             val w = GameWorld(Random(seed))
             w.track.ensure(4000f)
-            val deck = w.track.decks.firstOrNull { it.s0 < 2500f } ?: continue
+            val deck = w.track.decks.firstOrNull { it.s0 < 2500f && !isLeap(w.track, it) } ?: continue
             val ok = dropOntoDiagonal(w, deck)
             assertTrue("Seed $seed: beim Fall auf die Diagonalbahn gestorben", ok)
             assertTrue("Seed $seed: nicht auf der unteren Bahn gelandet", w.track.isOnLower(w.s, w.groundLevel))
@@ -561,7 +572,7 @@ class GameWorldTest {
             val w = GameWorld(Random(seed))
             val t = w.track
             t.ensure(4000f)
-            val deck = t.decks.firstOrNull { it.s0 < 2500f } ?: continue
+            val deck = t.decks.firstOrNull { it.s0 < 2500f && !isLeap(t, it) } ?: continue
             if (!dropOntoDiagonal(w, deck)) continue
             // Unten mit dem Autopiloten weiter, bis weit hinter das Ende des Abschnitts
             var time = 0f
@@ -585,6 +596,7 @@ class GameWorldTest {
             val t = Track(Random(seed))
             t.ensure(3000f)
             for (d in t.decks) {
+                if (isLeap(t, d)) continue
                 val sCheck = d.s0 + (d.s1 - d.s0) * 0.75f
                 assertFalse("Seed $seed: untere Bahn schon bei 75 % unter der Mitte", t.lowerSolid(sCheck, 0f))
             }
@@ -796,6 +808,46 @@ class GameWorldTest {
         val launchesBefore = w.launches
         assertTrue("Über die Schanze gestorben", driveTo(w, z.s1 + 40f))
         assertTrue(w.launches == launchesBefore + 1)
+    }
+
+    private fun isLeap(t: Track, d: Deck) = t.zones.any { it.kind == ZoneKind.RAMP && kotlin.math.abs(d.s0 - it.s1) < 6f }
+
+    @Test
+    fun forkHopNeedsTilt() {
+        val t = Track(Random(1))
+        t.ensure(4000f)
+        val f = t.forks.first()
+        // Ohne Neigung bleibt die Kugel in ihrer Spur (springt nur hoch), mit Neigung geht es in diese Richtung
+        assertTrue(t.forkHopTarget(f, 0f, 0f) == 0f)
+        assertTrue(t.forkHopTarget(f, 0f, 0.15f) == 0f)
+        val right = t.forkHopTarget(f, -2f, 0.6f)
+        val left = t.forkHopTarget(f, 2f, -0.6f)
+        assertTrue(right > -2f && left < 2f)
+    }
+
+    @Test
+    fun rampNeedsSteeringOntoALandingLane() {
+        var tested = 0
+        for (seed in 1..40) {
+            val w = GameWorld(Random(seed))
+            w.track.ensure(2800f)
+            val z = w.track.zones.firstOrNull { it.kind == ZoneKind.RAMP && it.s0 > 60f && it.s0 < 2500f } ?: continue
+            if (!driveTo(w, z.s0 - 5f)) continue
+            // Ohne zu lenken fliegt man zwischen den Landebahnen hindurch
+            val lazy = GameWorld(Random(seed))
+            assertTrue(driveTo(lazy, z.s0 - 5f))
+            var time = 0f
+            while (!lazy.gameOver && lazy.s < z.s1 + 200f && time < 30f) {
+                val p = pilot(lazy)
+                val inp = if (lazy.s > z.s0 - 3f) GameInput(steer = 0f, throttle = -1f) else p
+                lazy.update(1f / 60f, inp); time += 1f / 60f
+            }
+            assertTrue("Seed $seed: ohne Lenken trotzdem gelandet", lazy.gameOver)
+            // Mit Lenken im Flug landet man unten und rollt weiter
+            assertTrue("Seed $seed: trotz Lenken nicht gelandet", driveTo(w, z.s1 + 170f))
+            tested++
+        }
+        assertTrue("Keine Schanze getestet", tested > 0)
     }
 
     @Test

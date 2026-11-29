@@ -317,10 +317,10 @@ class Track(private val random: Random) {
         if (pieceCount < 3) return null
         val r = random.nextFloat()
         return when {
-            r < 0.13f -> ZoneKind.TUNNEL
-            r < 0.26f -> ZoneKind.CRUMBLE
-            r < 0.39f -> ZoneKind.TILT
-            r < 0.54f -> ZoneKind.RAMP
+            r < 0.11f -> ZoneKind.TUNNEL
+            r < 0.22f -> ZoneKind.CRUMBLE
+            r < 0.42f -> ZoneKind.TILT
+            r < 0.62f -> ZoneKind.RAMP
             else -> null
         }
     }
@@ -354,15 +354,23 @@ class Track(private val random: Random) {
             ZoneKind.RAMP -> {
                 val s1 = s0 + RAMP_LENGTH
                 zones += Zone(ZoneKind.RAMP, s0, s1)
-                // Lücke direkt hinter der Schanze: ohne Schanze kommt man nicht hinüber
-                gaps += Gap(ceil(s1 + 2f), ceil(s1 + 16f), -FULL_GAP_HALF_WIDTH, FULL_GAP_HALF_WIDTH, full = true)
-                // Coin-Bogen auf der Flugbahn bei Grundtempo
-                val v = 110f / 3.6f
-                var t = 0.08f
-                while (t < 1.15f) {
-                    val h = RAMP_HEIGHT + RAMP_LAUNCH * t - 0.5f * RAMP_GRAVITY * t * t
-                    if (h > 0.4f) coins += Coin(s1 + v * t, 0f, 0, h)
-                    t += 0.1f
+                // Hinter der Schanze hört die Bahn auf. Tief unten laufen schmale Landebahnen weit links und/oder
+                // rechts heran, die sich erst später unter der Mitte treffen. Wer im Flug nicht zur Seite lenkt,
+                // fällt zwischen ihnen hindurch.
+                val d0 = ceil(s1 + 3f)
+                val d1 = d0 + LEAP_LENGTH
+                gaps += Gap(ceil(s1 + 1f), d1, -FULL_GAP_HALF_WIDTH, FULL_GAP_HALF_WIDTH, full = true)
+                val laneSide = when (random.nextInt(4)) { 0 -> 1; 1 -> -1; else -> 0 }
+                val deck = Deck(d0, d1, LEAP_DEPTH, DECK_TAPER, 0f, spread = LEAP_SPREAD, side = laneSide)
+                decks += deck
+                lastDeckPiece = pieceCount
+                // Coins am Landeplatz zeigen, wohin es geht
+                for (side in if (laneSide == 0) intArrayOf(-1, 1) else intArrayOf(laneSide)) {
+                    var cs = s1 + 45f
+                    while (cs < s1 + 85f) {
+                        coins += Coin(cs, side * deck.spreadAt(cs), 1, 0.45f)
+                        cs += 2.5f
+                    }
                 }
             }
             ZoneKind.BOOST -> zones += Zone(ZoneKind.BOOST, s0, s0 + BOOST_LENGTH)
@@ -615,7 +623,7 @@ class Track(private val random: Random) {
                 val feature = pickFeature()
                 if (feature != null) {
                     // Besonderer Abschnitt auf einem geraden, ebenen Stück ohne Lücken und Hindernisse
-                    val length = 170f + random.nextFloat() * 30f
+                    val length = if (feature == ZoneKind.RAMP) 200f else 170f + random.nextFloat() * 30f
                     startPiece(length, 0f, 0f, false, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, 0f, d, NORMAL_EDGE_RATE, withCoins = false)
                     addFeature(feature, start, length)
                 } else {
@@ -765,11 +773,10 @@ class Track(private val random: Random) {
      * Richtung weiterführender Spur; liegt man schon darauf, bleibt man in der Spur.
      */
     fun forkHopTarget(f: Fork, u: Float, steer: Float): Float {
+        // Die Richtung kommt nur aus der Neigung: ohne Neigung springt die Kugel bloß nach oben
         val dir = when {
-            steer > 0.1f -> 1
-            steer < -0.1f -> -1
-            f.survivorU > u + 0.5f -> 1
-            f.survivorU < u - 0.5f -> -1
+            steer > HOP_TILT -> 1
+            steer < -HOP_TILT -> -1
             else -> 0
         }
         if (dir == 0) return u
@@ -902,11 +909,15 @@ class Track(private val random: Random) {
         const val RAMP_HEIGHT = 1.0f
         const val RAMP_LAUNCH = 9f
         const val RAMP_GRAVITY = 16f
-        const val TILT_SLOPE = 0.38f
+        const val TILT_SLOPE = 0.6f
         const val TILT_PERIOD = 3.2f
         const val CRUMBLE_SPEED = 36f // so schnell bricht die bröckelnde Bahn hinter einem weg (130 km/h)
         const val CRUMBLE_LAG = 14f // so weit hinter der Kugel beginnt sie
         const val BOOST_LENGTH = 5f
+        const val HOP_TILT = 0.3f // so weit muss man neigen, damit ein Spursprung zur Seite geht
+        const val LEAP_LENGTH = 140f // Landebahnen hinter der Schanze
+        const val LEAP_DEPTH = 5f
+        const val LEAP_SPREAD = 8.5f
         const val POWER_CHANCE = 0.35f
         const val BOOST_CHANCE = 0.4f
         const val KEEP_BEHIND = 40f
