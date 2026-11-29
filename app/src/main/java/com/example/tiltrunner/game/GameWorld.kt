@@ -56,6 +56,12 @@ class GameWorld(random: Random = Random.Default) {
     var magnetTime = 0f; private set
     var turboTime = 0f; private set
     var doubleTime = 0f; private set
+
+    /** Restzeit des Tempostoßes vom Beschleunigungsstreifen. */
+    var boostTime = 0f; private set
+
+    /** Wie oft in diesem Lauf schon weitergespielt wurde (zweites Leben). */
+    var revives = 0; private set
     var hasShield = false; private set
 
     /** Kurz unverwundbar, nachdem der Schild einen Aufprall abgefangen hat. */
@@ -92,6 +98,7 @@ class GameWorld(random: Random = Random.Default) {
         magnetTime = max(0f, magnetTime - d)
         turboTime = max(0f, turboTime - d)
         doubleTime = max(0f, doubleTime - d)
+        boostTime = max(0f, boostTime - d)
         invulnTime = max(0f, invulnTime - d)
 
         // Tempo: Grundtempo ist 70 km/h, Zurücklehnen bremst nicht darunter. Nur nach vorn neigen beschleunigt.
@@ -101,15 +108,20 @@ class GameWorld(random: Random = Random.Default) {
         val target = when {
             lockedSpeed > 0f -> lockedSpeed
             turboTime > 0f -> TURBO_SPEED
-            else -> MIN_SPEED + (MAX_SPEED - MIN_SPEED) * (1f + difficulty) * max(0f, throttle)
+            else -> {
+                val normal = MIN_SPEED + (MAX_SPEED - MIN_SPEED) * (1f + difficulty) * max(0f, throttle)
+                if (boostTime > 0f) max(normal, BOOST_SPEED) else normal
+            }
         }
         val rate = if (target > speed) SPEED_RESPONSE_UP else SPEED_RESPONSE_DOWN
         if (lockedSpeed > 0f) speed = lockedSpeed else speed += (target - speed) * min(1f, d * rate)
         s += speed * d
-        // Beschleunigungsstreifen: kurzer Tempostoß, der danach sanft abklingt
+        // Beschleunigungsstreifen: sofort auf Boost-Tempo, das ein paar Sekunden hält und dann sanft abklingt
         for (z in track.zones) {
-            if (z.kind == ZoneKind.BOOST && prevS < z.s0 && s >= z.s0 && grounded) {
-                speed += Track.BOOST_KICK
+            if (z.kind == ZoneKind.BOOST && prevS < z.s1 && s >= z.s0 && !z.triggered && y > groundLevel - 0.3f) {
+                z.triggered = true
+                boostTime = BOOST_TIME
+                speed = max(speed, BOOST_SPEED)
                 boostsTaken++
             }
         }
@@ -248,6 +260,52 @@ class GameWorld(random: Random = Random.Default) {
         }
     }
 
+    /**
+     * Zweites Leben: Die Kugel wird ein Stück weiter vorn auf eine sichere, gerade Stelle der Hauptbahn
+     * gesetzt (keine Lücken, Hindernisse oder Sonderabschnitte) und ist kurz unverwundbar.
+     */
+    fun revive() {
+        var target = s + 5f
+        while (!safeRestart(target) && target < s + 800f) target += 2f
+        track.ensure(target + Track.LOOKAHEAD)
+        s = target
+        u = track.targetU(s)
+        vu = 0f
+        vh = 0f
+        y = track.mainOffsetAt(s)
+        groundLevel = y
+        grounded = true
+        gravity = FALL_GRAVITY
+        lockedSpeed = 0f
+        hopping = false
+        fallFrom = Float.NaN
+        jumpBuffer = 0f
+        speed = MIN_SPEED
+        gameOver = false
+        crashed = false
+        deathProgress = 0f
+        invulnTime = REVIVE_GRACE
+        revives++
+        updateSupportBelow()
+    }
+
+    private fun safeRestart(at: Float): Boolean {
+        val a = at - 5f
+        val b = at + REVIVE_CLEAR
+        track.ensure(b + 10f)
+        if (track.gaps.any { it.s1 >= a && it.s0 <= b }) return false
+        if (track.forks.any { it.s1 >= a && it.s0 <= b }) return false
+        if (track.decks.any { it.s1 >= a && it.s0 <= b }) return false
+        if (track.zones.any { it.s1 >= a && it.s0 <= b }) return false
+        if (track.obstacles.any { it.s >= a && it.s <= b }) return false
+        var x = a
+        while (x <= b) {
+            if (track.sampleAtIndex(track.indexOf(x)).banked) return false
+            x += 2f
+        }
+        return true
+    }
+
     /** Nur für Tests: Bonus direkt auslösen. */
     internal fun activatePower(kind: PowerKind) = applyPower(kind)
 
@@ -383,6 +441,10 @@ class GameWorld(random: Random = Random.Default) {
     }
 
     companion object {
+        const val BOOST_SPEED = 165f / 3.6f // Tempo nach dem Beschleunigungsstreifen
+        const val BOOST_TIME = 2.5f
+        const val REVIVE_GRACE = 2.5f // so lange ist man nach dem Weiterspielen unverwundbar
+        const val REVIVE_CLEAR = 45f // so viel freie Bahn liegt nach dem Weiterspielen vor einem
         const val MIN_SPEED = 110f / 3.6f // Grundtempo: 110 km/h
         const val MAX_SPEED = 150f / 3.6f // Höchsttempo ohne Schwierigkeitszuschlag
         const val SPEED_RESPONSE_UP = 12f

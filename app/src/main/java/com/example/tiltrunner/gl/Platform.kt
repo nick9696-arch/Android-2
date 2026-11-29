@@ -18,8 +18,15 @@ interface GameControls {
     fun calibrate()
 }
 
-/** Speicher für den Rekord. */
+/** Speicher für den Rekord und das Münzkonto. */
 interface ScoreStore {
     val highScore: Int
     fun saveHighScore(score: Int)
+
+    /** Gesammelte Coins aus allen Läufen. */
+    val coins: Int
+    fun addCoins(n: Int)
+
+    /** Bezahlt mit Coins vom Konto. false, wenn nicht genug da sind. */
+    fun spendCoins(n: Int): Boolean
 }

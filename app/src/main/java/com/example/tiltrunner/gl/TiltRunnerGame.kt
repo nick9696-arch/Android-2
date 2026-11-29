@@ -30,7 +30,7 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 
-private enum class Phase { READY, COUNTDOWN, PLAYING, GAME_OVER }
+private enum class Phase { READY, COUNTDOWN, PLAYING, CONTINUE, RESUME, GAME_OVER }
 
 /**
  * Das eigentliche Spiel: 3D-Darstellung der Murmelbahn mit libGDX (ohne Modelle und Texturen,
@@ -70,6 +70,14 @@ class TiltRunnerGame(
     private var lastPowerCount = 0
     private var lastShieldBreaks = 0
     private var lastBoosts = 0
+    private var bankedCoins = 0 // Coins dieses Laufs, die schon aufs Konto gebucht sind
+
+    // Einblendung in der Bildmitte (Bonus eingesammelt, Abschnitt kommt)
+    private var bannerTitle = ""
+    private var bannerSub = ""
+    private var bannerTime = 0f
+    private val bannerColor = FloatArray(3)
+    private var announced: Zone? = null
     private var lastLaunches = 0
     private var lastSmashes = 0
     private val sides = intArrayOf(-1, 1)
@@ -152,7 +160,8 @@ class TiltRunnerGame(
     override fun pause() {
         music.pause()
         // Beim Wegwechseln nicht weiterlaufen lassen
-        if (phase == Phase.PLAYING || phase == Phase.COUNTDOWN) {
+        if (phase == Phase.CONTINUE) finishRun()
+        if (phase == Phase.PLAYING || phase == Phase.COUNTDOWN || phase == Phase.RESUME || phase == Phase.GAME_OVER) {
             world = newWorld()
             camLevel = 0f
             setPhase(Phase.READY)
@@ -211,6 +220,9 @@ class TiltRunnerGame(
                     lastPowerCount = 0
                     lastShieldBreaks = 0
                     lastBoosts = 0
+                    bankedCoins = 0
+                    bannerTime = 0f
+                    announced = null
                     lastLaunches = 0
                     lastSmashes = 0
                     resetHistory()
@@ -228,19 +240,55 @@ class TiltRunnerGame(
                     lastCoinTime = animTime
                     music.playCoin(coinCombo)
                 }
-                if (world.powerUpsCollected > lastPowerCount) { lastPowerCount = world.powerUpsCollected; music.playPower() }
-                if (world.shieldBreaks > lastShieldBreaks) { lastShieldBreaks = world.shieldBreaks; music.playShieldBreak() }
-                if (world.smashes > lastSmashes) { lastSmashes = world.smashes; music.playShieldBreak() }
-                if (world.boostsTaken > lastBoosts) { lastBoosts = world.boostsTaken; music.playBoost() }
-                if (world.launches > lastLaunches) { lastLaunches = world.launches; music.playLaunch() }
-                if (world.gameOver) {
-                    if (world.score > highScore) {
-                        highScore = world.score
-                        newRecord = true
-                        settings.saveHighScore(world.score)
-                    }
-                    setPhase(Phase.GAME_OVER)
+                if (world.powerUpsCollected > lastPowerCount) {
+                    lastPowerCount = world.powerUpsCollected
+                    music.playPower()
+                    world.lastPower?.let { announcePower(it) }
                 }
+                if (world.shieldBreaks > lastShieldBreaks) {
+                    lastShieldBreaks = world.shieldBreaks
+                    music.playShieldBreak()
+                    banner("SCHILD HAT GEHALTEN", "", 0.25f, 0.85f, 1f)
+                }
+                if (world.smashes > lastSmashes) { lastSmashes = world.smashes; music.playShieldBreak() }
+                if (world.boostsTaken > lastBoosts) {
+                    lastBoosts = world.boostsTaken
+                    music.playBoost()
+                    banner("BOOST!", "", 1f, 0.8f, 0.15f)
+                }
+                if (world.launches > lastLaunches) { lastLaunches = world.launches; music.playLaunch() }
+                announceZones()
+                bannerTime = max(0f, bannerTime - dt)
+                if (world.gameOver) {
+                    music.playDeath()
+                    // Coins dieses Laufs aufs Konto buchen, dann ggf. Weiterspielen anbieten
+                    settings.addCoins(world.coinCount - bankedCoins)
+                    bankedCoins = world.coinCount
+                    if (settings.coins >= reviveCost()) setPhase(Phase.CONTINUE) else finishRun()
+                }
+            }
+            Phase.CONTINUE -> {
+                // Unten tippen = ablehnen, sonst weiterspielen (der Autopilot im Test nimmt immer an)
+                val accept = (touched && phaseTime > 0.4f) || (autoStart && phaseTime > 1.5f)
+                if (accept) {
+                    val tapY = Gdx.graphics.height - Gdx.input.y
+                    if (touched && tapY < Gdx.graphics.height * DECLINE_ZONE) {
+                        finishRun()
+                    } else if (settings.spendCoins(reviveCost())) {
+                        world.revive()
+                        resetHistory()
+                        bannerTime = 0f
+                        setPhase(Phase.RESUME)
+                    } else {
+                        finishRun()
+                    }
+                } else if (phaseTime > CONTINUE_SECONDS) {
+                    finishRun()
+                }
+            }
+            Phase.RESUME -> if (phaseTime >= RESUME_SECONDS) {
+                motion.calibrate()
+                setPhase(Phase.PLAYING)
             }
             Phase.GAME_OVER -> if ((touched || autoStart) && phaseTime > 0.8f) setPhase(Phase.COUNTDOWN)
         }
@@ -249,6 +297,50 @@ class TiltRunnerGame(
             ((world.speed - GameWorld.MIN_SPEED) / (GameWorld.MAX_SPEED - GameWorld.MIN_SPEED)).coerceIn(0f, 1f)
         } else {
             0f
+        }
+    }
+
+    /** Preis fürs Weiterspielen: 500 Coins, bei jedem weiteren Mal im selben Lauf doppelt so viel. */
+    private fun reviveCost() = REVIVE_COST shl world.revives
+
+    private fun finishRun() {
+        if (world.score > highScore) {
+            highScore = world.score
+            newRecord = true
+            settings.saveHighScore(world.score)
+        }
+        setPhase(Phase.GAME_OVER)
+    }
+
+    private fun banner(title: String, sub: String, r: Float, g: Float, b: Float) {
+        bannerTitle = title
+        bannerSub = sub
+        bannerColor[0] = r; bannerColor[1] = g; bannerColor[2] = b
+        bannerTime = BANNER_SECONDS
+    }
+
+    private fun announcePower(k: PowerKind) {
+        powerColor(k, pc)
+        when (k) {
+            PowerKind.MAGNET -> banner("MAGNET", "ZIEHT COINS AN", pc[0], pc[1], pc[2])
+            PowerKind.SHIELD -> banner("SCHILD", "FAENGT EINEN CRASH AB", pc[0], pc[1], pc[2])
+            PowerKind.TURBO -> banner("TURBO", "RAST DURCH ALLES", pc[0], pc[1], pc[2])
+            PowerKind.DOUBLE -> banner("COINS X2", "COINS ZAEHLEN DOPPELT", pc[0], pc[1], pc[2])
+        }
+    }
+
+    /** Kündigt besondere Abschnitte kurz vorher an, mit einem Tipp, was zu tun ist. */
+    private fun announceZones() {
+        val z = world.track.zones.firstOrNull {
+            it.kind != ZoneKind.BOOST && it !== announced && it.s0 - world.s in -2f..ANNOUNCE_AHEAD
+        } ?: return
+        announced = z
+        when (z.kind) {
+            ZoneKind.TUNNEL -> banner("TUNNEL", "WAENDE HOCHFAHREN", 1f, 0.3f, 0.75f)
+            ZoneKind.CRUMBLE -> banner("BAHN BROECKELT", "VOLLGAS GEBEN!", 1f, 0.3f, 0.2f)
+            ZoneKind.TILT -> banner("KIPPBAHN", "GEGENHALTEN!", 1f, 0.6f, 0.15f)
+            ZoneKind.RAMP -> banner("SCHANZE", "MITTIG DRAUFFAHREN", 1f, 0.9f, 0.2f)
+            ZoneKind.BOOST -> {}
         }
     }
 
@@ -265,10 +357,11 @@ class TiltRunnerGame(
                 music.setMood(MusicMood.PLAYING)
                 music.playGo()
             }
-            Phase.GAME_OVER -> {
-                // Die Musik wird langsamer und leiser, dazu der Absturzsound
-                music.setMood(MusicMood.GAME_OVER)
-                music.playDeath()
+            // Die Musik wird langsamer und leiser (der Absturzsound kommt schon beim Aufprall)
+            Phase.GAME_OVER, Phase.CONTINUE -> music.setMood(MusicMood.GAME_OVER)
+            Phase.RESUME -> {
+                music.countdownProgress = 0f
+                music.setMood(MusicMood.COUNTDOWN)
             }
         }
     }
@@ -845,16 +938,27 @@ class TiltRunnerGame(
         val f = zoneFrameA
         val level = t.mainOffsetAt(z.s0)
         objOff = level
+        val used = z.triggered
+        // Leuchtender Untergrund über die ganze Breite
+        t.frame((z.s0 + z.s1) / 2f, f)
+        val half = (z.s1 - z.s0) / 2f
+        val lo = t.uMinAt(z.s0) + 0.1f
+        val hi = t.uMaxAt(z.s0) - 0.1f
+        val base = if (used) 0.25f else 0.45f
+        quadO(
+            f, lo, -half, 0.015f, lo, half, 0.015f, hi, half, 0.015f, hi, -half, 0.015f,
+            fogged(dist, base, HOR_R), fogged(dist, base * 0.6f, HOR_G), fogged(dist, 0.05f, HOR_B),
+        )
+        // Drei große Pfeile ">" quer über die Bahn, die nacheinander aufleuchten
+        val arm = min(-lo, hi) - 0.3f
         for (i in 0..2) {
-            val sc = z.s0 + 0.6f + i * 1.3f
+            val sc = z.s0 + 0.8f + i * 1.5f
             t.frame(sc, f)
-            val pulse = 0.6f + 0.4f * sin(animTime * 10f - i * 1.4f)
-            val cr = fogged(dist, 1f * pulse, HOR_R); val cg = fogged(dist, 0.9f * pulse, HOR_G); val cb = fogged(dist, 0.2f * pulse, HOR_B)
+            val pulse = if (used) 0.5f else 0.55f + 0.45f * sin(animTime * 12f - i * 1.6f)
+            val cr = fogged(dist, 1f * pulse, HOR_R); val cg = fogged(dist, 0.85f * pulse, HOR_G); val cb = fogged(dist, 0.15f * pulse, HOR_B)
             for (side in sides) {
-                // ein Arm des Pfeils ">" (zeigt in Fahrtrichtung)
-                val u0 = side * 1.25f
                 quadO(
-                    f, u0, -0.75f, 0.02f, u0 + side * 0.0f, -0.35f, 0.02f, 0f, 0.4f, 0.02f, 0f, 0.0f, 0.02f,
+                    f, side * arm, -0.9f, 0.03f, side * arm, -0.35f, 0.03f, 0f, 0.65f, 0.03f, 0f, 0.1f, 0.03f,
                     cr, cg, cb,
                 )
             }
@@ -1264,7 +1368,7 @@ class TiltRunnerGame(
         for (k in 0 until histCount) {
             val idx = ((histHead - 1 - k) % HISTORY + HISTORY) % HISTORY
             val age = world.s - histS[idx]
-            val trailLen = if (world.turboTime > 0f) TRAIL_LEN * 1.7f else TRAIL_LEN
+            val trailLen = if (fastTrail()) TRAIL_LEN * 1.7f else TRAIL_LEN
             if (age > trailLen) break
             val m = (age / trailLen).coerceIn(0f, 1f)
             t.frame(histS[idx], f)
@@ -1363,7 +1467,9 @@ class TiltRunnerGame(
 
     // Farbe der Lichtwand: Neongelb an der Kugel (im Turbo Orange), nach hinten entsättigt (m = 0 an der Kugel, 1 am Ende)
     private fun trailR(m: Float) = 1.0f + (0.62f - 1.0f) * m
-    private fun trailG(m: Float) = (if (world.turboTime > 0f) 0.5f else 0.86f) + (0.64f - (if (world.turboTime > 0f) 0.5f else 0.86f)) * m
+    private fun fastTrail() = world.turboTime > 0f || world.boostTime > 0f
+
+    private fun trailG(m: Float) = (if (fastTrail()) 0.5f else 0.86f) + (0.64f - (if (fastTrail()) 0.5f else 0.86f)) * m
     private fun trailB(m: Float) = 0.12f + (0.86f - 0.12f) * m
 
     /**
@@ -1596,6 +1702,15 @@ class TiltRunnerGame(
             if (world.magnetTime > 0f) powerLine("MAGNET", world.magnetTime, 1f, 0.3f, 0.35f)
             if (world.doubleTime > 0f) powerLine("COINS X2", world.doubleTime, 0.45f, 1f, 0.35f)
             if (world.hasShield) powerLine("SCHILD", 0f, 0.25f, 0.85f, 1f)
+            if (world.boostTime > 0f) powerLine("BOOST", world.boostTime, 1f, 0.8f, 0.15f)
+            if (world.invulnTime > 0f && world.revives > 0 && world.turboTime <= 0f) powerLine("GESCHUETZT", world.invulnTime, 0.9f, 0.9f, 1f)
+            // Einblendung: Bonus eingesammelt oder Abschnitt voraus
+            if (bannerTime > 0f) {
+                val grow = min(1f, (BANNER_SECONDS - bannerTime) * 8f) // kurz aufpoppen
+                val size = min(px * 2.6f, w * 0.9f / (bannerTitle.length * 6f)) * (0.6f + 0.4f * grow)
+                textC(bannerTitle, w / 2f, h * 0.64f, size, bannerColor[0], bannerColor[1], bannerColor[2])
+                if (bannerSub.isNotEmpty()) textC(bannerSub, w / 2f, h * 0.64f - 14f * px, px * 1.05f, 1f, 1f, 1f)
+            }
             // Tempo unten rechts
             textR("${(world.speed * 3.6f).toInt()} KM/H", w - margin, h * 0.03f, px * 0.9f, 0.7f, 0.8f, 0.9f)
         } else {
@@ -1619,9 +1734,26 @@ class TiltRunnerGame(
                     cycled("TILT", h * 0.72f, px * 4.2f)
                     cycled("RUNNER", h * 0.72f - 38f * px, px * 4.2f)
                     textC("REKORD " + digits(highScore, 6), w / 2f, h * 0.50f, px * 1.2f, 1f, 0.45f, 0.7f)
+                    textC("KONTO " + settings.coins + " COINS", w / 2f, h * 0.455f, px * 0.95f, 1f, 0.85f, 0.2f)
                     if (blink) textC("TIPPEN ZUM START", w / 2f, h * 0.40f, px * 1.2f, 1f, 0.9f, 0.2f)
                     textC("HALTE DAS HANDY SO,", w / 2f, h * 0.30f, px * 0.9f, 0.7f, 0.8f, 0.9f)
                     textC("WIE DU SPIELEN WILLST", w / 2f, h * 0.30f - 11f * px, px * 0.9f, 0.7f, 0.8f, 0.9f)
+                }
+                Phase.CONTINUE -> {
+                    val left = (CONTINUE_SECONDS - phaseTime).coerceAtLeast(0f)
+                    textC("WEITERSPIELEN?", w / 2f, h * 0.80f, px * 1.7f, 1f, 0.9f, 0.2f)
+                    textC((floor(left).toInt() + 1).toString(), w / 2f, h * 0.60f, px * 6f, 1f, 0.3f, 0.6f)
+                    coinIcon(w / 2f - textWidth(reviveCost().toString() + " COINS", px * 1.6f) / 2f - px * 6f, h * 0.49f + px * 5.5f, px * 3.5f)
+                    textC(reviveCost().toString() + " COINS", w / 2f, h * 0.49f, px * 1.6f, 1f, 0.85f, 0.2f)
+                    textC("KONTO " + settings.coins, w / 2f, h * 0.43f, px * 1.0f, 0.2f, 0.9f, 1f)
+                    if (blink) textC("TIPPEN ZUM WEITERSPIELEN", w / 2f, h * 0.33f, px * 0.95f, 1f, 1f, 1f)
+                    q2(w * 0.25f, h * 0.06f, w * 0.75f, h * 0.06f + 16f * px, 0.35f, 0.1f, 0.25f, 0.9f)
+                    textC("NEIN DANKE", w / 2f, h * 0.06f + 4.5f * px, px * 1.1f, 1f, 0.45f, 0.7f)
+                }
+                Phase.RESUME -> {
+                    val left = (RESUME_SECONDS - phaseTime).coerceAtLeast(0f)
+                    textC((floor(left).toInt() + 1).toString(), w / 2f, h * 0.55f, px * 9f, 1f, 0.9f, 0.2f)
+                    textC("WEITER GEHTS!", w / 2f, h * 0.40f, px * 1.4f, 0.2f, 0.9f, 1f)
                 }
                 Phase.COUNTDOWN -> {
                     val left = (COUNTDOWN_SECONDS - phaseTime).coerceAtLeast(0f)
@@ -1638,6 +1770,11 @@ class TiltRunnerGame(
                         if (blink) textC("NEUER REKORD!", w / 2f, h * 0.39f, px * 1.6f, 1f, 0.45f, 0.7f)
                     } else {
                         textC("REKORD " + digits(highScore, 6), w / 2f, h * 0.39f, px * 1.1f, 1f, 0.45f, 0.7f)
+                    }
+                    textC("KONTO " + settings.coins + " COINS", w / 2f, h * 0.33f, px * 0.95f, 1f, 0.85f, 0.2f)
+                    if (settings.coins < REVIVE_COST) {
+                        textC("AB $REVIVE_COST COINS GIBTS", w / 2f, h * 0.20f, px * 0.8f, 0.6f, 0.7f, 0.8f)
+                        textC("EIN ZWEITES LEBEN", w / 2f, h * 0.20f - 10f * px, px * 0.8f, 0.6f, 0.7f, 0.8f)
                     }
                     if (blink) textC("TIPPEN FUER NEUEN VERSUCH", w / 2f, h * 0.28f, px * 0.8f, 0.7f, 0.8f, 0.9f)
                 }
@@ -1664,6 +1801,12 @@ class TiltRunnerGame(
         const val FOV = 67f
         const val MAX_VERTICES = 40000
         const val COUNTDOWN_SECONDS = 2.5f
+        const val CONTINUE_SECONDS = 6f
+        const val RESUME_SECONDS = 2f
+        const val DECLINE_ZONE = 0.2f // unterer Bildschirmteil: "Nein danke"
+        const val REVIVE_COST = 500
+        const val BANNER_SECONDS = 2.2f
+        const val ANNOUNCE_AHEAD = 45f
 
         const val CAM_BACK = 7f
         const val CAM_AHEAD = 6f

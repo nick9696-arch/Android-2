@@ -3,7 +3,7 @@ package com.example.tiltrunner.data
 import android.content.Context
 import com.example.tiltrunner.gl.ScoreStore
 
-/** Highscore, gespeichert in SharedPreferences. */
+/** Highscore und Münzkonto, gespeichert in SharedPreferences. */
 class Settings(context: Context) : ScoreStore {
     private val prefs = context.getSharedPreferences("tiltrunner", Context.MODE_PRIVATE)
 
@@ -16,7 +16,22 @@ class Settings(context: Context) : ScoreStore {
         if (score > highScore) highScore = score
     }
 
+    override var coins: Int
+        get() = prefs.getInt(KEY_COINS, 0)
+        private set(value) = prefs.edit().putInt(KEY_COINS, value).apply()
+
+    override fun addCoins(n: Int) {
+        if (n > 0) coins += n
+    }
+
+    override fun spendCoins(n: Int): Boolean {
+        if (coins < n) return false
+        coins -= n
+        return true
+    }
+
     companion object {
         private const val KEY_HIGH_SCORE = "high_score"
+        private const val KEY_COINS = "coins"
     }
 }

@@ -809,7 +809,41 @@ class GameWorldTest {
             w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent - 20f * w.u) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
         }
         assertTrue(w.boostsTaken == before + 1)
-        assertTrue("Kein Tempostoß: ${w.speed}", w.speed > GameWorld.MIN_SPEED + 5f)
+        assertTrue("Kein Tempostoß: ${w.speed}", w.speed >= GameWorld.BOOST_SPEED - 0.5f)
+        // Der Schub hält spürbar an, auch ohne Gas
+        var t = 0f
+        while (t < 2f && !w.gameOver) {
+            w.track.frame(w.s, frame)
+            val cent = frame.curvature * w.speed * w.speed
+            w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent - 20f * w.u) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+            t += 1f / 60f
+        }
+        assertTrue("Boost zu kurz: ${w.speed * 3.6f} km/h", w.speed * 3.6f > 150f)
+    }
+
+    @Test
+    fun reviveContinuesOnSafeTrack() {
+        for (seed in 1..8) {
+            val w = GameWorld(Random(seed))
+            // ohne Lenken und Springen fliegt man früher oder später ab
+            var time = 0f
+            while (!w.gameOver && time < 120f) { w.update(1f / 60f, GameInput()); time += 1f / 60f }
+            assertTrue(w.gameOver)
+            val deathS = w.s
+            w.revive()
+            assertTrue(!w.gameOver && w.grounded && w.s >= deathS)
+            assertTrue("nicht sicher bei s=${w.s}", w.track.isSolid(w.s, w.u))
+            // Die ersten Meter danach sind frei: geradeaus rollen überlebt man
+            val start = w.s
+            while (w.s < start + 30f && !w.gameOver) {
+                w.track.frame(w.s, frame)
+                val cent = frame.curvature * w.speed * w.speed
+                val du = w.track.targetU(w.s) - w.u
+                w.update(1f / 60f, GameInput(steer = ((cent + 20f * du - 6f * w.vu) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+            }
+            assertTrue("nach dem Weiterspielen sofort tot (seed $seed)", !w.gameOver)
+            assertTrue(w.revives == 1)
+        }
     }
 
     @Test

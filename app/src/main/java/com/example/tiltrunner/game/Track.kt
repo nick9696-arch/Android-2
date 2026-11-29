@@ -365,7 +365,7 @@ class Track(private val random: Random) {
                     t += 0.1f
                 }
             }
-            ZoneKind.BOOST -> zones += Zone(ZoneKind.BOOST, s0, s0 + 4f)
+            ZoneKind.BOOST -> zones += Zone(ZoneKind.BOOST, s0, s0 + BOOST_LENGTH)
         }
     }
 
@@ -388,7 +388,7 @@ class Track(private val random: Random) {
                 val sB = floor(from + 15f + random.nextFloat() * (to - from - 40f))
                 val clear = gaps.none { sB > it.s0 - 6f && sB < it.s1 + 25f } && obstacles.none { abs(it.s - sB) < 25f }
                 if (clear) {
-                    zones += Zone(ZoneKind.BOOST, sB, sB + 4f)
+                    zones += Zone(ZoneKind.BOOST, sB, sB + BOOST_LENGTH)
                     break
                 }
             }
@@ -906,7 +906,7 @@ class Track(private val random: Random) {
         const val TILT_PERIOD = 3.2f
         const val CRUMBLE_SPEED = 36f // so schnell bricht die bröckelnde Bahn hinter einem weg (130 km/h)
         const val CRUMBLE_LAG = 14f // so weit hinter der Kugel beginnt sie
-        const val BOOST_KICK = 10f
+        const val BOOST_LENGTH = 5f
         const val POWER_CHANCE = 0.35f
         const val BOOST_CHANCE = 0.4f
         const val KEEP_BEHIND = 40f
