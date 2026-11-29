@@ -179,12 +179,14 @@ class TiltRunnerGame(
                     newRecord = false
                     lastCoinCount = 0
                     coinCombo = 0
+                    resetHistory()
                     setPhase(Phase.PLAYING)
                 }
             }
             Phase.PLAYING -> {
                 // Ein Tipp auf den Bildschirm springt ebenfalls (zusätzlich zum Ruck)
                 world.update(dt, GameInput(motion.steer(), motion.throttle(), motion.consumeJump() || touched))
+                pushHistory()
                 // Münzton, bei schnell hintereinander eingesammelten Coins immer höher
                 while (lastCoinCount < world.coinCount) {
                     lastCoinCount++
@@ -282,7 +284,8 @@ class TiltRunnerGame(
     }
 
     private fun vert(x: Float, y: Float, z: Float, r: Float, g: Float, b: Float) {
-        gfx.color(r, g, b, 1f)
+        // Farben müssen in 0..1 liegen, sonst laufen sie beim Verpacken in den Nachbarkanal über (grüne Flecken)
+        gfx.color(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f), 1f)
         gfx.vertex(x, y, z)
         vertexCount++
     }
@@ -455,6 +458,17 @@ class TiltRunnerGame(
             n = min(m, lo.size)
             for (j in 0 until n) { lo[j] = keepLo[j]; hi[j] = keepHi[j] }
         }
+
+        // Lücken ohne Bahn darunter als schwarze Fläche: so hebt sich das Loch klar von der Bahn ab
+        if (!lower && !t.hasDeckAt(sMid)) {
+            val lidR = fogged(dist, 0.01f, HOR_R); val lidG = fogged(dist, 0.01f, HOR_G); val lidB = fogged(dist, 0.04f, HOR_B)
+            for (g in t.gaps) {
+                if (!(g.s0 < sMid && g.s1 > sMid)) continue
+                val u0 = max(g.u0, midMin)
+                val u1 = min(g.u1, midMax)
+                if (u1 - u0 > MIN_PIECE) flat(a, u0, u1, b, u0, u1, -0.03f, lidR, lidG, lidB)
+            }
+        }
         if (n == 0) return
 
         // Farben: dunkler Graphit-Boden mit hellem Leuchtrand. Normal cyan, Rondell magenta, untere Bahn violett.
@@ -529,21 +543,17 @@ class TiltRunnerGame(
             }
             // Vorder- und Hinterkante der Lücke: nur über die Breite der Lücke selbst (mit kleinem Rand),
             // sodass zusammen mit den Seitenstreifen genau ein Rechteck um die Lücke entsteht
-            if (!solidBefore) {
-                val k = gapSpans(t, lower, a.s - 0.25f, uLa, uRa)
-                if (k == 0) {
-                    gapEdgeA(a, b, uLa, uRa, capR, capG, capB, pkR, pkG, pkB)
-                } else {
-                    for (q in 0 until k) gapEdgeA(a, b, spanLo[q], spanHi[q], capR, capG, capB, pkR, pkG, pkB)
-                }
+            val kBefore = gapSpans(t, lower, a.s - 0.25f, sMid, uLa, uRa)
+            if (kBefore > 0) {
+                for (q in 0 until kBefore) gapEdgeA(a, b, spanLo[q], spanHi[q], capR, capG, capB, pkR, pkG, pkB)
+            } else if (!solidBefore) {
+                gapEdgeA(a, b, uLa, uRa, capR, capG, capB, pkR, pkG, pkB)
             }
-            if (!solidAfter) {
-                val k = gapSpans(t, lower, b.s + 0.25f, uLb, uRb)
-                if (k == 0) {
-                    gapEdgeB(a, b, uLb, uRb, capR, capG, capB, pkR, pkG, pkB)
-                } else {
-                    for (q in 0 until k) gapEdgeB(a, b, spanLo[q], spanHi[q], capR, capG, capB, pkR, pkG, pkB)
-                }
+            val kAfter = gapSpans(t, lower, b.s + 0.25f, sMid, uLb, uRb)
+            if (kAfter > 0) {
+                for (q in 0 until kAfter) gapEdgeB(a, b, spanLo[q], spanHi[q], capR, capG, capB, pkR, pkG, pkB)
+            } else if (!solidAfter) {
+                gapEdgeB(a, b, uLb, uRb, capR, capG, capB, pkR, pkG, pkB)
             }
         }
     }
@@ -552,10 +562,11 @@ class TiltRunnerGame(
     private val spanHi = FloatArray(8)
 
     /** Bereiche von from..to, die an der Stelle s zu einer Lücke gehören, jeweils mit etwas Rand (für die Umrandung). */
-    private fun gapSpans(t: Track, lower: Boolean, s: Float, from: Float, to: Float): Int {
+    private fun gapSpans(t: Track, lower: Boolean, s: Float, sMid: Float, from: Float, to: Float): Int {
         var n = 0
         for (g in if (lower) t.lowGaps else t.gaps) {
             if (s < g.s0 || s > g.s1) continue
+            if (sMid >= g.s0 && sMid <= g.s1) continue // innerhalb der Lücke gibt es nur die Seitenstreifen
             val u0 = max(from, g.u0 - GAP_EDGE_W)
             val u1 = min(to, g.u1 + GAP_EDGE_W)
             if (u1 - u0 > MIN_PIECE && n < spanLo.size) {
@@ -885,22 +896,36 @@ class TiltRunnerGame(
     private var ballR = 0.2f
 
     private fun vertA(x: Float, y: Float, z: Float, r: Float, g: Float, b: Float, a: Float) {
-        gfx.color(r, g, b, a)
+        gfx.color(r.coerceIn(0f, 1f), g.coerceIn(0f, 1f), b.coerceIn(0f, 1f), a.coerceIn(0f, 1f))
         gfx.vertex(x, y, z)
         vertexCount++
     }
 
-    /** Leuchtkranz um die Kugel und ein Schweif dahinter (additiv überblendet), das gibt den Space-Arcade-Look. */
-    private fun drawGlow() {
-        val dir = camera.direction
-        val up = camera.up
-        var rx = dir.y * up.z - dir.z * up.y
-        var ry = dir.z * up.x - dir.x * up.z
-        var rz = dir.x * up.y - dir.y * up.x
-        val rl = sqrt(rx * rx + ry * ry + rz * rz).coerceAtLeast(1e-4f)
-        rx /= rl; ry /= rl; rz /= rl
-        val ux = up.x; val uy = up.y; val uz = up.z
+    private val histS = FloatArray(HISTORY)
+    private val histU = FloatArray(HISTORY)
+    private val histY = FloatArray(HISTORY)
+    private var histHead = 0
+    private var histCount = 0
 
+    private fun resetHistory() {
+        histHead = 0
+        histCount = 0
+    }
+
+    private fun pushHistory() {
+        histS[histHead] = world.s
+        histU[histHead] = world.u
+        histY[histHead] = world.y
+        histHead = (histHead + 1) % HISTORY
+        if (histCount < HISTORY) histCount++
+    }
+
+    /**
+     * Neongelbe Spur: zeichnet den Weg nach, den die Kugel gerade gefahren ist (auch den Bogen bei Sprüngen).
+     * Sie ist am dicksten bei der Kugel und läuft nach hinten dünn und blass aus.
+     */
+    private fun drawGlow() {
+        if (histCount < 2) return
         Gdx.gl.glEnable(GL20.GL_BLEND)
         Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE)
         Gdx.gl.glDepthMask(false)
@@ -908,33 +933,44 @@ class TiltRunnerGame(
         gfx.begin(activeMatrix, GL20.GL_TRIANGLES)
         vertexCount = 0
 
-        fun halo(cx: Float, cy: Float, cz: Float, rad: Float, r: Float, g: Float, b: Float, a: Float) {
-            val segs = 20
-            ensureRoom(segs * 3)
-            for (i in 0 until segs) {
-                val a0 = (2.0 * PI * i / segs).toFloat()
-                val a1 = (2.0 * PI * (i + 1) / segs).toFloat()
-                vertA(cx, cy, cz, r, g, b, a)
-                vertA(cx + (rx * cos(a0) + ux * sin(a0)) * rad, cy + (ry * cos(a0) + uy * sin(a0)) * rad, cz + (rz * cos(a0) + uz * sin(a0)) * rad, r, g, b, 0f)
-                vertA(cx + (rx * cos(a1) + ux * sin(a1)) * rad, cy + (ry * cos(a1) + uy * sin(a1)) * rad, cz + (rz * cos(a1) + uz * sin(a1)) * rad, r, g, b, 0f)
-            }
-        }
-
-        val alive = 1f - world.deathProgress
-        // Schweif: Kreise hinter der Kugel, von Cyan zu Rosa, nach hinten kleiner und blasser
+        val t = world.track
         val f = lookFrame
-        for (k in 1..TRAIL_LENGTH) {
-            val t = world.track
-            t.frame(world.s - k * TRAIL_SPACING, f)
-            val px = f.x + f.rightX * world.u
-            val pz = f.z + f.rightZ * world.u
-            val py = f.y - f.bank * world.u + world.y + BALL_R
-            val m = k.toFloat() / TRAIL_LENGTH
-            halo(px, py, pz, ballR * (2.3f - 1.6f * m), 0.2f + 0.8f * m, 0.85f - 0.6f * m, 1f - 0.25f * m, 0.38f * (1f - m) * alive)
+        val alive = 1f - world.deathProgress
+        var havePrev = false
+        var pX = 0f; var pY = 0f; var pZ = 0f; var pRx = 0f; var pRz = 0f; var pW = 0f; var pA = 0f
+        for (k in 0 until histCount) {
+            val idx = ((histHead - 1 - k) % HISTORY + HISTORY) % HISTORY
+            val age = world.s - histS[idx]
+            if (age > TRAIL_LEN) break
+            val m = (age / TRAIL_LEN).coerceIn(0f, 1f)
+            t.frame(histS[idx], f)
+            val x = f.x + f.rightX * histU[idx]
+            val z = f.z + f.rightZ * histU[idx]
+            val y = f.y - f.bank * histU[idx] + histY[idx] + TRAIL_LIFT
+            val w = TRAIL_W * (1f - m * 0.85f)
+            val al = (1f - m) * (1f - m) * alive
+            if (havePrev) {
+                ensureRoom(36)
+                // drei Lagen: breiter gelber Schein, kräftiger gelber Kern, weißglühende Mitte
+                for (layer in 0..2) {
+                    val ws = when (layer) { 0 -> 2.6f; 1 -> 1.0f; else -> 0.36f }
+                    val cr = 1f
+                    val cg = if (layer == 2) 1f else 0.95f
+                    val cb = if (layer == 2) 0.75f else 0.1f
+                    val aa = when (layer) { 0 -> 0.30f; 1 -> 0.85f; else -> 0.9f }
+                    val aP = pA * aa
+                    val aC = al * aa
+                    vertA(pX - pRx * pW * ws, pY, pZ - pRz * pW * ws, cr, cg, cb, aP)
+                    vertA(pX + pRx * pW * ws, pY, pZ + pRz * pW * ws, cr, cg, cb, aP)
+                    vertA(x + f.rightX * w * ws, y, z + f.rightZ * w * ws, cr, cg, cb, aC)
+                    vertA(pX - pRx * pW * ws, pY, pZ - pRz * pW * ws, cr, cg, cb, aP)
+                    vertA(x + f.rightX * w * ws, y, z + f.rightZ * w * ws, cr, cg, cb, aC)
+                    vertA(x - f.rightX * w * ws, y, z - f.rightZ * w * ws, cr, cg, cb, aC)
+                }
+            }
+            pX = x; pY = y; pZ = z; pRx = f.rightX; pRz = f.rightZ; pW = w; pA = al
+            havePrev = true
         }
-        // Kranz um die Kugel
-        halo(ballX, ballY, ballZ, ballR * 3.6f, 0.15f, 0.7f, 1f, 0.5f * alive)
-        halo(ballX, ballY, ballZ, ballR * 2.0f, 1f, 0.3f, 0.8f, 0.3f * alive)
 
         gfx.end()
         Gdx.gl.glDepthMask(true)
@@ -1200,8 +1236,10 @@ class TiltRunnerGame(
         const val RIM_H = 0.22f
         const val BALL_R = GameWorld.BALL_RADIUS
         const val COIN_R = 0.38f
-        const val TRAIL_LENGTH = 10
-        const val TRAIL_SPACING = 0.8f
+        const val TRAIL_LEN = 16f // Länge der Spur in Metern
+        const val TRAIL_W = 0.11f
+        const val TRAIL_LIFT = 0.05f
+        const val HISTORY = 256
         const val COIN_THICKNESS = 0.09f
         const val COIN_SEGMENTS = 24
 
