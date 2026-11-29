@@ -115,6 +115,7 @@ class GameWorld(random: Random = Random.Default) {
             var best = Float.NaN
             if (track.isSolid(s, u)) best = considerSupport(best, track.mainOffsetAt(s), prevY)
             if (track.lowerSolid(s, u)) best = considerSupport(best, track.lowerOffsetAt(s), prevY)
+            if (track.sideSolid(s, u)) best = considerSupport(best, track.sideOffsetAt(s), prevY)
             if (!best.isNaN()) {
                 y = best
                 vh = 0f
@@ -164,7 +165,7 @@ class GameWorld(random: Random = Random.Default) {
                 ObstacleKind.BLOCK, ObstacleKind.BAR ->
                     o.s + o.halfLen + BALL_RADIUS * 0.5f > min(prevS, s) && o.s - o.halfLen - BALL_RADIUS * 0.5f < max(prevS, s) &&
                         abs(o.u - u) < o.halfW + BALL_RADIUS * 0.8f &&
-                        rel < o.height - 0.02f && rel > -1f
+                        rel < o.height - 0.02f && rel > -0.5f
                 ObstacleKind.PENDULUM -> {
                     val pu = o.pendulumU(time)
                     o.s + Obstacle.PENDULUM_RADIUS > min(prevS, s) && o.s - Obstacle.PENDULUM_RADIUS < max(prevS, s) &&
@@ -182,7 +183,11 @@ class GameWorld(random: Random = Random.Default) {
     private fun collectCoins() {
         for (c in track.coins) {
             if (c.taken || abs(c.s - s) > 1.2f) continue
-            val surface = if (c.layer == 0) track.mainOffsetAt(c.s) else track.lowerOffsetAt(c.s)
+            val surface = when (c.layer) {
+                0 -> track.mainOffsetAt(c.s)
+                1 -> track.lowerOffsetAt(c.s)
+                else -> track.sideOffsetAt(c.s)
+            }
             val dy = surface + c.h - (y + BALL_RADIUS)
             val ds = c.s - s
             val du = c.u - u
@@ -200,6 +205,10 @@ class GameWorld(random: Random = Random.Default) {
             val lvl = track.mainOffsetAt(s)
             if (lvl <= y + 0.05f) best = lvl
         }
+        if (track.sideSolid(s, u)) {
+            val lvl = track.sideOffsetAt(s)
+            if (lvl <= y + 0.05f && (best.isNaN() || lvl > best)) best = lvl
+        }
         if (track.lowerSolid(s, u)) {
             val lvl = track.lowerOffsetAt(s)
             if (lvl <= y + 0.05f && (best.isNaN() || lvl > best)) best = lvl
@@ -209,6 +218,8 @@ class GameWorld(random: Random = Random.Default) {
 
     /** Springen geht nur kurz vor einer komplett unterbrochenen Bahn, nicht bei Teil-Lücken oder Abzweigungen. */
     private fun jumpAllowed(): Boolean {
+        // Auf der Seitenbahn darf man immer springen, um wieder auf die Hauptbahn zu kommen
+        if (track.isOnSideLane(s, groundLevel)) return true
         val range = max(JUMP_ALLOW_RANGE, speed * 0.7f)
         if (track.isOnLower(s, groundLevel)) return track.lowGaps.any { it.full && it.s1 > s && it.s0 - s <= range }
         return track.gaps.any { it.full && it.s1 > s && it.s0 - s <= range } ||

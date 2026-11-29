@@ -17,6 +17,7 @@ import com.example.tiltrunner.game.Track
 import com.example.tiltrunner.sensor.MotionInput
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -85,8 +86,9 @@ class TiltRunnerGame(
                 val theta = (PI * i / SPHERE_STACKS).toFloat()
                 val phi = (2.0 * PI * j / SPHERE_SLICES).toFloat()
                 val k = (i * (SPHERE_SLICES + 1) + j) * 3
-                sphereUnit[k] = sin(theta) * cos(phi)
-                sphereUnit[k + 1] = cos(theta)
+                // Pole liegen auf der Querachse (x): Breitenkreise sind Ringe, Längenkreise drehen beim Rollen mit
+                sphereUnit[k] = cos(theta)
+                sphereUnit[k + 1] = sin(theta) * cos(phi)
                 sphereUnit[k + 2] = sin(theta) * sin(phi)
             }
         }
@@ -148,11 +150,13 @@ class TiltRunnerGame(
         gfx.begin(activeMatrix, GL20.GL_TRIANGLES)
         vertexCount = 0
         drawTrack()
+        drawSideLanes()
         drawObstacles()
         drawCoins()
         drawShadow()
         drawBall()
         gfx.end()
+        drawGlow()
 
         Gdx.gl.glDisable(GL20.GL_DEPTH_TEST)
         drawHud()
@@ -583,6 +587,56 @@ class TiltRunnerGame(
         flat(a, u0, u1, b, u0, u1, 0.015f, pr, pg, pb)
     }
 
+    // ------------------------------------------------------------------ Zeichnen: Seitenbahnen
+
+    private fun drawSideLanes() {
+        val t = world.track
+        val iFirst = max(t.indexOf(world.s - VIEW_BEHIND), t.firstIndex)
+        val iEnd = t.indexOf(world.s + VIEW_AHEAD)
+        for (lane in t.sideLanes) {
+            var i = max(iFirst, t.indexOf(lane.s0))
+            val to = min(iEnd, t.indexOf(lane.s1) + 1)
+            while (i < to) {
+                val dist = i * Track.DS - world.s
+                val k = if (dist > NEAR_DETAIL && i % 2 == 0) 2 else 1
+                drawSideSlab(t, lane, t.sampleAtIndex(i), t.sampleAtIndex(i + k), dist)
+                i += k
+            }
+        }
+    }
+
+    private fun drawSideSlab(t: Track, lane: com.example.tiltrunner.game.SideLane, a: Sample, b: Sample, dist: Float) {
+        val sMid = (a.s + b.s) / 2f
+        if (sMid < lane.s0 || sMid > lane.s1) return
+        layerOff = t.sideOffsetAt(sMid)
+        val uLa = t.sideMinAt(lane, a.s); val uRa = t.sideMaxAt(lane, a.s)
+        val uLb = t.sideMinAt(lane, b.s); val uRb = t.sideMaxAt(lane, b.s)
+
+        val band = floor(sMid / 3f).toInt() and 1
+        val baseR = if (band == 0) 0.12f else 0.10f
+        val baseG = if (band == 0) 0.10f else 0.08f
+        val baseB = if (band == 0) 0.27f else 0.22f
+        val topR = fogged(dist, baseR, HOR_R); val topG = fogged(dist, baseG, HOR_G); val topB = fogged(dist, baseB, HOR_B)
+        val sideR = fogged(dist, baseR * 0.45f, HOR_R); val sideG = fogged(dist, baseG * 0.45f, HOR_G); val sideB = fogged(dist, baseB * 0.45f, HOR_B)
+        val capR = fogged(dist, baseR * 0.7f, HOR_R); val capG = fogged(dist, baseG * 0.7f, HOR_G); val capB = fogged(dist, baseB * 0.7f, HOR_B)
+        val rimR = fogged(dist, 0.62f, HOR_R); val rimG = fogged(dist, 0.42f, HOR_G); val rimB = fogged(dist, 1.0f, HOR_B)
+        val pkR = fogged(dist, 1.0f, HOR_R); val pkG = fogged(dist, 0.22f, HOR_G); val pkB = fogged(dist, 0.72f, HOR_B)
+
+        flat(a, uLa, uRa, b, uLb, uRb, 0f, topR, topG, topB)
+        strip(a, uLa, b, uLb, 0f, -THICKNESS, sideR, sideG, sideB)
+        strip(a, uRa, b, uRb, 0f, -THICKNESS, sideR, sideG, sideB)
+        // Leuchtende Randleisten beidseitig
+        strip(a, uLa + RIM_W, b, uLb + RIM_W, 0f, RIM_H, rimR * 0.45f, rimG * 0.45f, rimB * 0.45f)
+        flat(a, uLa, uLa + RIM_W, b, uLb, uLb + RIM_W, RIM_H, rimR, rimG, rimB)
+        strip(a, uLa, b, uLb, 0f, RIM_H, rimR * 0.7f, rimG * 0.7f, rimB * 0.7f)
+        strip(a, uRa - RIM_W, b, uRb - RIM_W, 0f, RIM_H, rimR * 0.45f, rimG * 0.45f, rimB * 0.45f)
+        flat(a, uRa - RIM_W, uRa, b, uRb - RIM_W, uRb, RIM_H, rimR, rimG, rimB)
+        strip(a, uRa, b, uRb, 0f, RIM_H, rimR * 0.7f, rimG * 0.7f, rimB * 0.7f)
+        // Anfang und Ende der Seitenbahn leuchten rosa wie alle Kanten zum Abgrund
+        if (a.s < lane.s0 + 0.01f) gapEdgeA(a, b, uLa, uRa, capR, capG, capB, pkR, pkG, pkB)
+        if (b.s > lane.s1 - 0.01f) gapEdgeB(a, b, uLb, uRb, capR, capG, capB, pkR, pkG, pkB)
+    }
+
     // ------------------------------------------------------------------ Zeichnen: Hindernisse
 
     // Punkt im Rahmen eines Streckenpunkts: u seitlich, d entlang der Strecke, y Höhe
@@ -643,7 +697,11 @@ class TiltRunnerGame(
             if (dist < -5f || dist > 100f) continue
             val f = obsFrame
             t.frame(c.s, f)
-            val off = if (c.layer == 0) t.mainOffsetAt(c.s) else t.lowerOffsetAt(c.s)
+            val off = when (c.layer) {
+                0 -> t.mainOffsetAt(c.s)
+                1 -> t.lowerOffsetAt(c.s)
+                else -> t.sideOffsetAt(c.s)
+            }
             val cx = f.x + f.rightX * c.u
             val cz = f.z + f.rightZ * c.u
             val cy = f.y - f.bank * c.u + off + c.h + sin(animTime * 3f + c.s) * 0.05f
@@ -733,12 +791,13 @@ class TiltRunnerGame(
 
     private fun drawBlock(o: Obstacle, dist: Float) {
         val f = obsFrame
-        val tr = fogged(dist, 1.0f, HOR_R); val tg = fogged(dist, 0.55f, HOR_G); val tb = fogged(dist, 0.12f, HOR_B)
-        val sr = fogged(dist, 0.62f, HOR_R); val sg = fogged(dist, 0.24f, HOR_G); val sb = fogged(dist, 0.05f, HOR_B)
+        // Würfel in leuchtendem Rosa, passend zu Lückenrändern und Rondell
+        val tr = fogged(dist, 1.0f, HOR_R); val tg = fogged(dist, 0.22f, HOR_G); val tb = fogged(dist, 0.72f, HOR_B)
+        val sr = fogged(dist, 0.62f, HOR_R); val sg = fogged(dist, 0.10f, HOR_G); val sb = fogged(dist, 0.42f, HOR_B)
         boxO(f, o.u - o.halfW, o.u + o.halfW, -o.halfLen, o.halfLen, 0f, o.height, tr, tg, tb, sr, sg, sb)
-        // Heller Streifen als Warnmarkierung oben
-        boxO(f, o.u - o.halfW * 0.6f, o.u + o.halfW * 0.6f, -o.halfLen * 0.6f, o.halfLen * 0.6f, o.height, o.height + 0.03f,
-            fogged(dist, 1f, HOR_R), fogged(dist, 0.9f, HOR_G), fogged(dist, 0.5f, HOR_B), tr, tg, tb)
+        // Helle Kante oben
+        boxO(f, o.u - o.halfW * 0.7f, o.u + o.halfW * 0.7f, -o.halfLen * 0.7f, o.halfLen * 0.7f, o.height, o.height + 0.03f,
+            fogged(dist, 1f, HOR_R), fogged(dist, 0.62f, HOR_G), fogged(dist, 0.9f, HOR_B), tr, tg, tb)
     }
 
     private fun drawBar(o: Obstacle, dist: Float) {
@@ -748,12 +807,16 @@ class TiltRunnerGame(
         val right = f.uMax
         val w = (right - left) / segments
         for (i in 0 until segments) {
-            val yellow = i % 2 == 0
-            val tr = fogged(dist, if (yellow) 1.0f else 0.16f, HOR_R)
-            val tg = fogged(dist, if (yellow) 0.85f else 0.16f, HOR_G)
-            val tb = fogged(dist, if (yellow) 0.1f else 0.2f, HOR_B)
-            boxO(f, left + w * i, left + w * (i + 1), -o.halfLen, o.halfLen, 0f, o.height, tr, tg, tb, tr * 0.7f, tg * 0.7f, tb * 0.7f)
+            // Rosa Balken über die ganze Bahn, abwechselnd etwas heller
+            val bright = i % 2 == 0
+            val tr = fogged(dist, 1.0f, HOR_R)
+            val tg = fogged(dist, if (bright) 0.22f else 0.14f, HOR_G)
+            val tb = fogged(dist, if (bright) 0.72f else 0.55f, HOR_B)
+            boxO(f, left + w * i, left + w * (i + 1), -o.halfLen, o.halfLen, 0f, o.height, tr, tg, tb, tr * 0.62f, tg * 0.5f, tb * 0.6f)
         }
+        // Heller Streifen oben
+        boxO(f, left, right, -o.halfLen * 0.5f, o.halfLen * 0.5f, o.height, o.height + 0.03f,
+            fogged(dist, 1f, HOR_R), fogged(dist, 0.62f, HOR_G), fogged(dist, 0.9f, HOR_B), 1f, 0.3f, 0.7f)
     }
 
     private fun drawPendulum(o: Obstacle, dist: Float) {
@@ -780,7 +843,7 @@ class TiltRunnerGame(
         val bx = ox(f, pu, 0f)
         val by = oy(f, pu, Obstacle.PENDULUM_HEIGHT)
         val bz = oz(f, pu, 0f)
-        drawSphere(bx, by, bz, Obstacle.PENDULUM_RADIUS, f, 0f, 1f, 0.2f, 0.4f, 1f, 0.2f, 0.4f, false)
+        drawSphere(bx, by, bz, Obstacle.PENDULUM_RADIUS, f, 0f, 1f, 0.22f, 0.72f, 1f, 0.22f, 0.72f, false)
     }
 
     // ------------------------------------------------------------------ Zeichnen: Kugel
@@ -812,7 +875,70 @@ class TiltRunnerGame(
         val cz = bf.z + bf.rightZ * world.u
         val cy = bf.y - bf.bank * world.u + world.y + BALL_R
         val r = BALL_R * (1f - 0.7f * world.deathProgress)
-        drawSphere(cx, cy, cz, r, bf, world.rollAngle, 1f, 0.45f, 0.12f, 0.97f, 0.95f, 0.9f, true)
+        ballX = cx; ballY = cy; ballZ = cz; ballR = r
+        drawSphere(cx, cy, cz, r, bf, world.rollAngle, 0f, 0f, 0f, 0f, 0f, 0f, false, orb = true)
+    }
+
+    private var ballX = 0f
+    private var ballY = 0f
+    private var ballZ = 0f
+    private var ballR = 0.2f
+
+    private fun vertA(x: Float, y: Float, z: Float, r: Float, g: Float, b: Float, a: Float) {
+        gfx.color(r, g, b, a)
+        gfx.vertex(x, y, z)
+        vertexCount++
+    }
+
+    /** Leuchtkranz um die Kugel und ein Schweif dahinter (additiv überblendet), das gibt den Space-Arcade-Look. */
+    private fun drawGlow() {
+        val dir = camera.direction
+        val up = camera.up
+        var rx = dir.y * up.z - dir.z * up.y
+        var ry = dir.z * up.x - dir.x * up.z
+        var rz = dir.x * up.y - dir.y * up.x
+        val rl = sqrt(rx * rx + ry * ry + rz * rz).coerceAtLeast(1e-4f)
+        rx /= rl; ry /= rl; rz /= rl
+        val ux = up.x; val uy = up.y; val uz = up.z
+
+        Gdx.gl.glEnable(GL20.GL_BLEND)
+        Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE)
+        Gdx.gl.glDepthMask(false)
+        activeMatrix = camera.combined
+        gfx.begin(activeMatrix, GL20.GL_TRIANGLES)
+        vertexCount = 0
+
+        fun halo(cx: Float, cy: Float, cz: Float, rad: Float, r: Float, g: Float, b: Float, a: Float) {
+            val segs = 20
+            ensureRoom(segs * 3)
+            for (i in 0 until segs) {
+                val a0 = (2.0 * PI * i / segs).toFloat()
+                val a1 = (2.0 * PI * (i + 1) / segs).toFloat()
+                vertA(cx, cy, cz, r, g, b, a)
+                vertA(cx + (rx * cos(a0) + ux * sin(a0)) * rad, cy + (ry * cos(a0) + uy * sin(a0)) * rad, cz + (rz * cos(a0) + uz * sin(a0)) * rad, r, g, b, 0f)
+                vertA(cx + (rx * cos(a1) + ux * sin(a1)) * rad, cy + (ry * cos(a1) + uy * sin(a1)) * rad, cz + (rz * cos(a1) + uz * sin(a1)) * rad, r, g, b, 0f)
+            }
+        }
+
+        val alive = 1f - world.deathProgress
+        // Schweif: Kreise hinter der Kugel, von Cyan zu Rosa, nach hinten kleiner und blasser
+        val f = lookFrame
+        for (k in 1..TRAIL_LENGTH) {
+            val t = world.track
+            t.frame(world.s - k * TRAIL_SPACING, f)
+            val px = f.x + f.rightX * world.u
+            val pz = f.z + f.rightZ * world.u
+            val py = f.y - f.bank * world.u + world.y + BALL_R
+            val m = k.toFloat() / TRAIL_LENGTH
+            halo(px, py, pz, ballR * (2.3f - 1.6f * m), 0.2f + 0.8f * m, 0.85f - 0.6f * m, 1f - 0.25f * m, 0.38f * (1f - m) * alive)
+        }
+        // Kranz um die Kugel
+        halo(ballX, ballY, ballZ, ballR * 3.6f, 0.15f, 0.7f, 1f, 0.5f * alive)
+        halo(ballX, ballY, ballZ, ballR * 2.0f, 1f, 0.3f, 0.8f, 0.3f * alive)
+
+        gfx.end()
+        Gdx.gl.glDepthMask(true)
+        Gdx.gl.glDisable(GL20.GL_BLEND)
     }
 
     /**
@@ -821,7 +947,7 @@ class TiltRunnerGame(
      */
     private fun drawSphere(
         cx: Float, cy: Float, cz: Float, r: Float, f: Frame, roll: Float,
-        r1: Float, g1: Float, b1: Float, r2: Float, g2: Float, b2: Float, striped: Boolean,
+        r1: Float, g1: Float, b1: Float, r2: Float, g2: Float, b2: Float, striped: Boolean, orb: Boolean = false,
     ) {
         val cosR = cos(roll)
         val sinR = sin(roll)
@@ -861,6 +987,25 @@ class TiltRunnerGame(
             val ndv = max(0f, wx * vx + wy * vy + wz * vz)
             val spec = max(0f, wx * hx + wy * hy + wz * hz).pow(40f) * 0.8f
             val rim = (1f - ndv).pow(3f) * 0.35f
+
+            if (orb) {
+                // Dunkler Kern mit leuchtendem Neon-Raster: Längenlinien (cyan) rollen mit, Ringe (rosa) bleiben stehen
+                val p0y = ny * cosR + nz * sinR
+                val p0z = -ny * sinR + nz * cosR
+                val lineA = abs(cos(atan2(p0z, p0y) * 3f)).pow(12f)
+                val lineB = abs(cos(acos(nx.coerceIn(-1f, 1f)) * 4f)).pow(12f)
+                val fres = (1f - ndv).pow(2.2f)
+                val orR = 0.05f * diffuse + 0.10f * lineA + 1.00f * lineB + 0.15f * fres + spec
+                val orG = 0.07f * diffuse + 0.95f * lineA + 0.25f * lineB + 0.75f * fres + spec
+                val orB = 0.26f * diffuse + 1.00f * lineA + 0.75f * lineB + 1.00f * fres + spec
+                sphereTmp[k * 6] = cx + wx * r
+                sphereTmp[k * 6 + 1] = cy + wy * r
+                sphereTmp[k * 6 + 2] = cz + wz * r
+                sphereTmp[k * 6 + 3] = orR.coerceIn(0f, 1f)
+                sphereTmp[k * 6 + 4] = orG.coerceIn(0f, 1f)
+                sphereTmp[k * 6 + 5] = orB.coerceIn(0f, 1f)
+                continue
+            }
 
             sphereTmp[k * 6] = cx + wx * r
             sphereTmp[k * 6 + 1] = cy + wy * r
@@ -1055,11 +1200,13 @@ class TiltRunnerGame(
         const val RIM_H = 0.22f
         const val BALL_R = GameWorld.BALL_RADIUS
         const val COIN_R = 0.38f
+        const val TRAIL_LENGTH = 10
+        const val TRAIL_SPACING = 0.8f
         const val COIN_THICKNESS = 0.09f
         const val COIN_SEGMENTS = 24
 
-        const val SPHERE_STACKS = 14
-        const val SPHERE_SLICES = 28
+        const val SPHERE_STACKS = 24
+        const val SPHERE_SLICES = 48
 
         // Himmel und Nebel: dunkelblau oben, violetter Horizont
         const val SKY_TOP_R = 0.01f

@@ -52,6 +52,12 @@ class Frame {
     var banked = false
 }
 
+/**
+ * Seitenbahn: läuft von s0 bis s1 neben der Hauptbahn (side = 1 rechts, -1 links), SIDE_DEPTH tiefer.
+ * Man kann sich vom Rand der Hauptbahn darauf fallen lassen und aus ihr wieder auf die Hauptbahn springen.
+ */
+class SideLane(val s0: Float, val s1: Float, val side: Int)
+
 enum class ObstacleKind { BLOCK, BAR, PENDULUM }
 
 /**
@@ -111,6 +117,7 @@ class Track(private val random: Random) {
     val decks = ArrayList<Deck>()
     val obstacles = ArrayList<Obstacle>()
     val coins = ArrayList<Coin>()
+    val sideLanes = ArrayList<SideLane>()
     private var droppedBase = 0f // Summe der Tiefen schon verworfener Doppeldecker
     val lowGaps = ArrayList<Gap>() // Lücken in der unteren Bahn
 
@@ -212,6 +219,46 @@ class Track(private val random: Random) {
         return (uMinAt(s) + uMaxAt(s)) / 2f
     }
 
+    // ------------------------------------------------------------ Seitenbahn
+
+    fun sideLaneAt(s: Float): SideLane? {
+        for (l in sideLanes) if (s >= l.s0 && s < l.s1) return l
+        return null
+    }
+
+    fun sideMinAt(l: SideLane, s: Float): Float =
+        if (l.side > 0) uMaxAt(s) + SIDE_GAP else uMinAt(s) - SIDE_GAP - SIDE_WIDTH
+
+    fun sideMaxAt(l: SideLane, s: Float): Float =
+        if (l.side > 0) uMaxAt(s) + SIDE_GAP + SIDE_WIDTH else uMinAt(s) - SIDE_GAP
+
+    /** Höhenversatz der Seitenbahn. */
+    fun sideOffsetAt(s: Float): Float = mainOffsetAt(s) - SIDE_DEPTH
+
+    fun sideSolid(s: Float, u: Float): Boolean {
+        val l = sideLaneAt(s) ?: return false
+        return u >= sideMinAt(l, s) && u <= sideMaxAt(l, s)
+    }
+
+    /** true, wenn man auf Höhe level auf einer Seitenbahn steht. */
+    fun isOnSideLane(s: Float, level: Float): Boolean =
+        sideLaneAt(s) != null && abs(level - sideOffsetAt(s)) < 0.3f
+
+    private fun addSideLane(start: Float, length: Float) {
+        val s0 = ceil(start + 12f)
+        val s1 = floor(start + length - 8f)
+        if (s1 - s0 < 20f) return
+        val side = if (random.nextBoolean()) 1 else -1
+        sideLanes += SideLane(s0, s1, side)
+        // Coins als Lockmittel, mittig auf der Seitenbahn
+        val u = side * (BASE_HALF_WIDTH + SIDE_GAP + SIDE_WIDTH / 2f)
+        var cs = s0 + 6f
+        while (cs < s1 - 10f) {
+            if (random.nextFloat() < 0.8f) coinLine(cs, 2, u)
+            cs += 16f + random.nextFloat() * 10f
+        }
+    }
+
     // ------------------------------------------------------------ Untere Bahn
 
     private fun deckAt(s: Float): Deck? {
@@ -285,6 +332,7 @@ class Track(private val random: Random) {
         for (d in old) droppedBase += d.depth
         decks.removeAll(old.toSet())
         coins.removeAll { it.s < s - KEEP_BEHIND }
+        sideLanes.removeAll { it.s1 < s - KEEP_BEHIND }
         obstacles.removeAll { it.s < s - KEEP_BEHIND }
         lowGaps.removeAll { it.s1 < s - KEEP_BEHIND }
     }
@@ -339,11 +387,14 @@ class Track(private val random: Random) {
                 nextRondellSegment(d)
             }
             pieceCount >= 5 && pieceCount - lastForkPiece >= 3 && random.nextFloat() < 0.2f -> beginFork(d)
-            pieceCount >= 6 && pieceCount - lastForkPiece >= 3 && pieceCount - lastDeckPiece >= 3 &&
-                random.nextFloat() < 0.3f -> deckPiece(d)
+            pieceCount >= 3 && pieceCount - lastForkPiece >= 3 && pieceCount - lastDeckPiece >= 2 &&
+                random.nextFloat() < 0.4f -> deckPiece(d)
             random.nextFloat() < 0.4f -> {
                 val length = 55f + random.nextFloat() * 60f
+                val start = gs
                 normalPiece(length, 0f, -0.07f + random.nextFloat() * 0.12f, 1f, d)
+                // Oft läuft neben der Bahn eine tiefere Seitenbahn mit: runterrollen oder wieder hochspringen
+                if (pieceCount - lastForkPiece >= 3 && random.nextFloat() < 0.6f) addSideLane(start, length)
             }
             else -> {
                 val sign = if (random.nextBoolean()) 1f else -1f
@@ -419,7 +470,7 @@ class Track(private val random: Random) {
         val s0 = gs
         val length = DECK_LENGTH
         // Obere Bahn: gerade, mit normalen Lücken. Fällt man hinein, landet man auf der unteren Bahn.
-        startPiece(length, 0f, 0f, false, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, 0.7f, d, NORMAL_EDGE_RATE)
+        startPiece(length, 0f, 0f, false, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, 0.9f, d, NORMAL_EDGE_RATE)
         decks += Deck(s0, s0 + length, DECK_DEPTH, DECK_TAPER, DECK_OVERHANG)
         // Untere Bahn: ein bis zwei durchgehende Lücken, nicht im verengenden Endstück
         var cursor = s0 + 45f
@@ -570,12 +621,13 @@ class Track(private val random: Random) {
             // Es bleibt immer mindestens ein Streifen von gut einem Meter Breite frei.
             val w = 1.2f + random.nextFloat() * 0.4f
             val h = BASE_HALF_WIDTH
-            val u0 = when (random.nextInt(3)) {
-                0 -> -h + random.nextFloat() * 0.3f // links dicht am Rand: rechts ist frei
-                1 -> h - w - random.nextFloat() * 0.3f // rechts dicht am Rand: links ist frei
-                else -> -w / 2f // in der Mitte: beide Seiten sind frei
+            when (random.nextInt(3)) {
+                // Lücke reicht bis zum linken bzw. rechten Rand der Bahn: dort bleibt kein schmaler Reststreifen,
+                // und die Umrandung wird ein U
+                0 -> gaps += Gap(a, b, -FULL_GAP_HALF_WIDTH, -h + w + random.nextFloat() * 0.3f)
+                1 -> gaps += Gap(a, b, h - w - random.nextFloat() * 0.3f, FULL_GAP_HALF_WIDTH)
+                else -> gaps += Gap(a, b, -w / 2f, w / 2f) // in der Mitte: beide Seiten sind frei
             }
-            gaps += Gap(a, b, u0, u0 + w)
         }
     }
 
@@ -586,6 +638,9 @@ class Track(private val random: Random) {
         const val BASE_HALF_WIDTH = 1.6f
         const val RONDELL_HALF_WIDTH = 2.6f
         const val LOOKAHEAD = 160f
+        const val SIDE_DEPTH = 0.9f
+        const val SIDE_GAP = 0.3f
+        const val SIDE_WIDTH = 2.4f
         const val KEEP_BEHIND = 40f
 
         private const val CURV_RATE = 0.02f

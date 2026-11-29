@@ -42,6 +42,10 @@ class MotionInput(context: Context) : SensorEventListener {
     @Volatile private var roll = 0f
     @Volatile private var pitch = 0f
 
+    // Grundlinie fürs Gas: folgt einer aufrechteren Haltung schnell, einer nach vorn gekippten nur sehr langsam.
+    // So bleibt das Gas angenehm, wenn man sich nach dem Start anders hinsetzt oder das Handy anders hält.
+    @Volatile private var pitchBase = 0f
+
     // Bezugssystem aus der Kalibrierung, in Gerätekoordinaten:
     // up = Richtung "oben" in neutraler Haltung, right = Geräte-x-Achse waagerecht gemacht,
     // forward = right x up (bei aufrechtem Handy: Oberkante vom Körper weg).
@@ -85,6 +89,7 @@ class MotionInput(context: Context) : SensorEventListener {
         }
         roll = 0f
         pitch = 0f
+        pitchBase = 0f
         jumpFlag.set(false)
     }
 
@@ -93,7 +98,7 @@ class MotionInput(context: Context) : SensorEventListener {
 
     /** -1 (zurück, langsamer) .. 1 (nach vorn, schneller). */
     fun throttle(): Float {
-        val v = scaled(pitch, deadzone = THROTTLE_DEADZONE, full = THROTTLE_FULL)
+        val v = scaled(pitch - pitchBase, deadzone = THROTTLE_DEADZONE, full = THROTTLE_FULL)
         // Gekrümmte Kennlinie: schon eine kleine Neigung bringt spürbar mehr Tempo
         return if (v > 0f) v.pow(0.7f) else v
     }
@@ -137,6 +142,9 @@ class MotionInput(context: Context) : SensorEventListener {
         val cu = (gx * upX + gy * upY + gz * upZ) / norm
         roll = -atan2(cr, cu)
         pitch = atan2(cf, cu)
+        // Aufrechter gehalten als bisher: die Grundlinie zieht schnell mit. Weiter nach vorn gekippt: bleibt die Neigung
+        // lange als Gas erhalten und verfällt nur ganz langsam.
+        pitchBase += (pitch - pitchBase) * (if (pitch < pitchBase) BASE_FOLLOW_DOWN else BASE_FOLLOW_UP)
     }
 
     private fun detectJerk(lx: Float, ly: Float, lz: Float, timestampNs: Long) {
@@ -159,6 +167,8 @@ class MotionInput(context: Context) : SensorEventListener {
 
     private companion object {
         const val SMOOTH = 0.3f
+        const val BASE_FOLLOW_DOWN = 0.06f // pro Sensorwert, ca. 0,3 s bis zur neuen Haltung
+        const val BASE_FOLLOW_UP = 0.0003f // ca. eine Minute
         const val FALLBACK_LOWPASS = 0.9f
         const val JUMP_COOLDOWN_NS = 350_000_000L
         val DEADZONE = Math.toRadians(2.0).toFloat()

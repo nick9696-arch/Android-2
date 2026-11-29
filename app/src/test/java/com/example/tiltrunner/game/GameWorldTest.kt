@@ -125,11 +125,78 @@ class GameWorldTest {
         for (seed in 1..10) {
             val t = Track(Random(seed))
             t.ensure(3000f)
-            for (g in t.gaps.filter { !it.full && it.u1 - it.u0 < 2f && it.u0 > -1.7f && it.u1 < 1.7f }) {
-                val room = maxOf(g.u0 - (-1.6f), 1.6f - g.u1)
+            for (g in t.gaps.filter { !it.full }) {
+                // Abzweigungen haben ihre eigene Breite und Spuren, dort gelten andere Regeln
+                if (t.forks.any { g.s0 >= it.s0 - 1f && g.s1 <= it.s1 + 1f }) continue
+                // Auf die Bahnbreite zugeschnitten: links und rechts der Lücke muss mindestens auf einer Seite Platz sein
+                val c0 = maxOf(g.u0, -1.6f)
+                val c1 = minOf(g.u1, 1.6f)
+                if (c1 <= c0 || c1 - c0 > 2.2f) continue
+                val room = maxOf(c0 - (-1.6f), 1.6f - c1)
                 assertTrue("Seed $seed: nur $room m frei", room >= 0.7f)
             }
         }
+    }
+
+    @Test
+    fun edgeGapsReachTheEdgeOfTheTrack() {
+        // Randlücken laufen bis zum Rand der Bahn, es bleibt kein schmaler Reststreifen außen
+        var edge = 0
+        for (seed in 1..10) {
+            val t = Track(Random(seed))
+            t.ensure(3000f)
+            for (g in t.gaps.filter { !it.full && it.u0 < -1.6f && it.u1 < 1.0f || !it.full && it.u1 > 1.6f && it.u0 > -1.0f }) edge++
+            for (g in t.gaps.filter { !it.full }) {
+                val outerLeft = g.u0 - (-1.6f)
+                val outerRight = 1.6f - g.u1
+                if (g.u0 > -1.6f && g.u0 < 0f) assertTrue("Reststreifen links: $outerLeft", outerLeft > 0.5f || g.u0 > -0.01f)
+                if (g.u1 < 1.6f && g.u1 > 0f) assertTrue("Reststreifen rechts: $outerRight", outerRight > 0.5f || g.u1 > 1.59f)
+            }
+        }
+        assertTrue("Keine Randlücken gefunden", edge > 0)
+    }
+
+    @Test
+    fun sideLanesExistAndCarryCoins() {
+        var lanes = 0
+        var coins = 0
+        for (seed in 1..10) {
+            val t = Track(Random(seed))
+            t.ensure(3000f)
+            lanes += t.sideLanes.size
+            coins += t.coins.count { it.layer == 2 }
+        }
+        assertTrue("Keine Seitenbahnen", lanes > 5)
+        assertTrue("Keine Coins auf Seitenbahnen", coins > 0)
+    }
+
+    @Test
+    fun dropOntoSideLaneAndHopBack() {
+        var tested = 0
+        for (seed in 1..10) {
+            val w = GameWorld(Random(seed))
+            val t = w.track
+            t.ensure(2500f)
+            val lane = t.sideLanes.firstOrNull { it.s0 < 900f } ?: continue
+            var time = 0f
+            while (w.s < lane.s0 + 3f && !w.gameOver && time < 400f) {
+                w.update(1f / 60f, pilot(w)); time += 1f / 60f
+            }
+            if (w.gameOver) continue
+            // Über den Rand zur Seitenbahn rollen
+            time = 0f
+            while (time < 3f && !w.gameOver && !(w.grounded && t.isOnSideLane(w.s, w.groundLevel))) {
+                w.update(1f / 60f, GameInput(throttle = -1f, steer = lane.side.toFloat())); time += 1f / 60f
+            }
+            if (w.gameOver || !t.isOnSideLane(w.s, w.groundLevel)) continue
+            assertTrue("Seed $seed: nicht auf der Seitenbahn", w.y <= t.mainOffsetAt(w.s) - 0.8f)
+            // Dort darf man springen, auch wenn keine Lücke voraus liegt
+            w.update(1f / 60f, GameInput(throttle = -1f, steer = -lane.side * 0.6f, jump = true))
+            w.update(1f / 60f, GameInput(throttle = -1f, steer = -lane.side * 0.6f))
+            assertTrue("Seed $seed: Sprung auf der Seitenbahn nicht möglich", w.y > t.sideOffsetAt(w.s) + 0.05f)
+            tested++
+        }
+        assertTrue("Keine Seitenbahn getestet", tested > 0)
     }
 
     @Test
@@ -163,12 +230,13 @@ class GameWorldTest {
             // Block, vor dem 35 m lang keine Lücke und kein anderes Hindernis liegt
             val block = w.track.obstacles.firstOrNull { b ->
                 b.kind == ObstacleKind.BLOCK && b.s < 900f &&
-                    w.track.gaps.none { it.s1 > b.s - 35f && it.s0 < b.s + 3f } &&
-                    w.track.obstacles.none { it !== b && it.s > b.s - 35f && it.s < b.s + 3f }
+                    w.track.gaps.none { it.s1 > b.s - 22f && it.s0 < b.s + 3f } &&
+                    w.track.obstacles.none { it !== b && it.s > b.s - 22f && it.s < b.s + 3f } &&
+                    w.track.forks.none { it.s1 > b.s - 40f && it.s0 < b.s + 5f }
             } ?: continue
             // Wie der Autopilot fahren, aber ab 25 m vorher genau auf das Hindernis zielen
             var time = 0f
-            while (w.s < block.s - 25f && !w.gameOver && time < 400f) {
+            while (w.s < block.s - 20f && !w.gameOver && time < 400f) {
                 w.update(1f / 60f, pilot(w)); time += 1f / 60f
             }
             if (w.gameOver) continue
