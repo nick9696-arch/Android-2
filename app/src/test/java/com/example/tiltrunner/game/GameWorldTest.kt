@@ -46,7 +46,9 @@ class GameWorldTest {
         }
 
         // Hindernis voraus
-        val ob = w.track.obstacles.filter { it.s > w.s - 0.6f && it.s - w.s < 22f }.minByOrNull { it.s }
+        // Hindernisse gibt es nur auf der Hauptbahn, nicht auf der unteren Bahn
+        val onLowerNow = w.track.isOnLower(w.s, w.groundLevel)
+        val ob = if (onLowerNow) null else w.track.obstacles.filter { it.s > w.s - 0.6f && it.s - w.s < 22f }.minByOrNull { it.s }
         var barAhead = false
         // Solange eine Teil-Lücke direkt voraus oder unter einem liegt, bleibt man auf der gewählten Seite
         val gapBlocksLaneChange = w.track.gaps.any { !it.full && it.s1 + 0.5f > w.s && it.s0 - w.s < 6f }
@@ -385,6 +387,39 @@ class GameWorldTest {
             if (w.y > w.groundLevel + 0.05f) jumped = true
         }
         assertTrue("Gemerkter Sprung wurde nicht ausgeführt", jumped)
+    }
+
+    @Test
+    fun rondellVariesBetweenLeftRightAndStraight() {
+        var right = 0
+        var left = 0
+        var straight = 0
+        for (seed in 1..10) {
+            val t = Track(Random(seed))
+            t.ensure(4000f)
+            for (i in 0 until 8000) {
+                val sm = t.sampleAtIndex(i)
+                if (!sm.banked) continue
+                when {
+                    sm.curvature > 0.05f -> right++
+                    sm.curvature < -0.05f -> left++
+                    kotlin.math.abs(sm.curvature) < 0.005f -> straight++
+                }
+            }
+        }
+        assertTrue("Rechtskurven: $right", right > 0)
+        assertTrue("Linkskurven: $left", left > 0)
+        assertTrue("Gerade Stücke: $straight", straight > 0)
+    }
+
+    @Test
+    fun forwardTiltIsTheOnlyWayToAccelerate() {
+        val base = GameWorld(Random(1)).also { run(it, 3f) { _ -> GameInput(throttle = 0f) } }
+        val back = GameWorld(Random(1)).also { run(it, 3f) { _ -> GameInput(throttle = -1f) } }
+        val fast = GameWorld(Random(1)).also { run(it, 3f) { _ -> GameInput(throttle = 0.5f) } }
+        assertTrue(kotlin.math.abs(base.speed - GameWorld.MIN_SPEED) < 0.1f)
+        assertTrue("Zurücklehnen bremst unter das Grundtempo", back.speed >= GameWorld.MIN_SPEED - 0.01f)
+        assertTrue(fast.speed > base.speed + 2f)
     }
 
     @Test

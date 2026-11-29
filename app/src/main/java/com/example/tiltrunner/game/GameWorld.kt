@@ -213,7 +213,7 @@ class GameWorld(random: Random = Random.Default) {
     companion object {
         const val MIN_SPEED = 70f / 3.6f // Grundtempo: 70 km/h
         const val MAX_SPEED = 110f / 3.6f // Höchsttempo ohne Schwierigkeitszuschlag
-        const val SPEED_RESPONSE = 6f
+        const val SPEED_RESPONSE = 12f
         const val RONDELL_SPEED = 80f / 3.6f
         const val STEER_ACCEL = 28f
         const val LATERAL_DAMPING = 5.5f

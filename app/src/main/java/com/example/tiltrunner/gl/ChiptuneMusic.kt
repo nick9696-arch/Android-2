@@ -1,23 +1,70 @@
 package com.example.tiltrunner.gl
 
 import com.badlogic.gdx.Gdx
+import java.util.concurrent.ConcurrentLinkedQueue
 import kotlin.math.PI
 import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.sqrt
+
+/** Stimmung der Musik, passend zur Spielphase. */
+enum class MusicMood { READY, COUNTDOWN, PLAYING, GAME_OVER }
 
 /**
- * Hintergrundmusik im Stil alter Spielautomaten, live erzeugt (keine Audiodateien nötig):
- * treibender Bass, Arpeggio mit Pulswelle und ein Schlagzeug aus Kick, Snare und Hi-Hat.
- * 150 BPM in A-Moll (Am, F, C, G). Je schneller die Kugel, desto dichter wird der Rhythmus.
+ * Hintergrundmusik und Soundeffekte im Stil alter Spielautomaten, live erzeugt (keine Audiodateien nötig).
+ *
+ * Musik: treibender Bass, Arpeggio mit Pulswelle und Schlagzeug, 150 BPM in A-Moll (Am, F, C, G).
+ * Je schneller die Kugel, desto dichter der Rhythmus. Vor dem Start ist sie leise und gemächlich und baut
+ * sich im Countdown auf, nach dem Absturz wird sie langsamer, tiefer und leiser.
+ *
+ * Effekte: Münzton (steigt bei schnell hintereinander eingesammelten Coins), Absturzsound, Start-Fanfare.
  */
 class ChiptuneMusic {
 
     /** 0..1, wird vom Spiel passend zum Tempo gesetzt. */
     @Volatile var intensity = 0f
 
+    /** 0..1 während des Countdowns. */
+    @Volatile var countdownProgress = 0f
+
+    @Volatile private var mood = MusicMood.READY
     @Volatile private var running = false
     @Volatile private var paused = false
     private var thread: Thread? = null
+
+    // Anfragen vom Spiel an den Audio-Thread: [Art, Parameter]
+    private val requests = ConcurrentLinkedQueue<FloatArray>()
+
+    // Zustand, nur vom Audio-Thread benutzt
+    private var sampleN = 0L
+    private var pos = 0.0 // Position in 16tel-Noten
+    private var volume = 0.3f
+    private var tempo = 0.8f
+    private var targetVolume = 0.3f
+    private var targetTempo = 0.8f
+    private var riserPhase = 0f
+    private val voiceKind = IntArray(MAX_VOICES)
+    private val voiceStart = LongArray(MAX_VOICES)
+    private val voiceParam = FloatArray(MAX_VOICES)
+
+    fun setMood(m: MusicMood) {
+        mood = m
+    }
+
+    /** Münzton; combo (0..7) hebt die Tonhöhe um Halbtöne, wenn mehrere Coins schnell nacheinander kommen. */
+    fun playCoin(combo: Int) {
+        requests.add(floatArrayOf(KIND_COIN, 2.0.pow(combo.coerceIn(0, 7) / 12.0).toFloat()))
+    }
+
+    fun playDeath() {
+        requests.add(floatArrayOf(KIND_DEATH, 1f))
+    }
+
+    fun playGo() {
+        requests.add(floatArrayOf(KIND_GO, 1f))
+    }
 
     fun start() {
         if (running) return
@@ -49,9 +96,8 @@ class ChiptuneMusic {
             running = false // ohne Ton weiterspielen
             return
         }
-        device.setVolume(0.5f)
+        device.setVolume(0.6f)
         val buf = ShortArray(BUFFER)
-        var n = 0L
         var rng = 0x2545F491
         try {
             while (running) {
@@ -59,14 +105,14 @@ class ChiptuneMusic {
                     Thread.sleep(40)
                     continue
                 }
+                updateTargets()
+                drainRequests()
                 for (i in buf.indices) {
                     rng = rng xor (rng shl 13)
                     rng = rng xor (rng ushr 17)
                     rng = rng xor (rng shl 5)
                     val noise = (rng and 0xFFFF) / 32768f - 1f
-                    val v = sample(n, noise)
-                    buf[i] = (v.coerceIn(-1f, 1f) * 30000f).toInt().toShort()
-                    n++
+                    buf[i] = (render(noise).coerceIn(-1f, 1f) * 30000f).toInt().toShort()
                 }
                 device.writeSamples(buf, 0, buf.size)
             }
@@ -77,43 +123,126 @@ class ChiptuneMusic {
         }
     }
 
-    private fun square(phase: Float): Float = if (phase - kotlin.math.floor(phase) < 0.5f) 1f else -1f
+    private fun updateTargets() {
+        when (mood) {
+            MusicMood.READY -> { targetVolume = 0.30f; targetTempo = 0.80f }
+            MusicMood.COUNTDOWN -> {
+                val p = countdownProgress.coerceIn(0f, 1f)
+                targetVolume = 0.30f + 0.60f * p
+                targetTempo = 0.80f + 0.20f * p
+            }
+            MusicMood.PLAYING -> { targetVolume = 1.0f; targetTempo = 1.0f }
+            MusicMood.GAME_OVER -> { targetVolume = 0.22f; targetTempo = 0.50f }
+        }
+    }
 
-    private fun pulse(phase: Float, duty: Float): Float = if (phase - kotlin.math.floor(phase) < duty) 1f else -1f
+    private fun drainRequests() {
+        while (true) {
+            val r = requests.poll() ?: break
+            var slot = 0
+            for (i in 0 until MAX_VOICES) {
+                if (voiceKind[i] == 0) { slot = i; break }
+            }
+            voiceKind[slot] = r[0].toInt()
+            voiceStart[slot] = sampleN
+            voiceParam[slot] = r[1]
+        }
+    }
 
-    private fun sample(n: Long, noise: Float): Float {
-        val stepLen = SAMPLE_RATE * 60 / BPM / 4 // 16tel-Note in Samples
-        val step = ((n / stepLen) % 64).toInt()
-        val t = (n % stepLen) / SAMPLE_RATE.toFloat() // Zeit seit Beginn der 16tel-Note
+    private fun square(phase: Float): Float = if (phase - floor(phase) < 0.5f) 1f else -1f
+
+    private fun pulse(phase: Float, duty: Float): Float = if (phase - floor(phase) < duty) 1f else -1f
+
+    private fun render(noise: Float): Float {
+        // Stimmung weich überblenden
+        volume += (targetVolume - volume) * 0.00015f
+        tempo += (targetTempo - tempo) * 0.00008f
+        pos += tempo / STEP_SAMPLES
+        val stepIdx = pos.toLong()
+        val step = (stepIdx % 64).toInt()
+        val t = (pos - stepIdx).toFloat() * STEP_SECONDS // Zeit seit Beginn der 16tel-Note
+        val pitch = sqrt(tempo) // langsamer = tiefer, wie ein auslaufendes Band
         val bar = step / 16
         val s16 = step % 16
         val inten = intensity
         val attack = (t * 400f).coerceAtMost(1f) // kurzes Einblenden gegen Knackser
 
-        var out = 0f
+        var music = 0f
 
         // Bass: Achtel, in jedem zweiten Takt-Halbteil mit Oktavsprung
         if (s16 % 2 == 0) {
             val octave = if (s16 % 8 == 6) 2f else 1f
-            out += square(ROOTS[bar] * octave * t) * exp(-t * 6f) * attack * 0.20f
+            music += square(ROOTS[bar] * octave * pitch * t) * exp(-t * 6f) * attack * 0.20f
         }
 
         // Arpeggio über den Akkord, bei hohem Tempo eine Oktave höher in jeder zweiten Takthälfte
-        val chord = CHORDS[bar]
         val high = if (inten > 0.5f && (s16 / 8) % 2 == 1) 2f else 1f
-        val noteFreq = chord[ARP[s16 % 8]] * high
-        out += pulse(noteFreq * t, 0.25f) * exp(-t * 9f) * attack * (0.09f + 0.06f * inten)
+        val noteFreq = CHORDS[bar][ARP[s16 % 8]] * high * pitch
+        music += pulse(noteFreq * t, 0.25f) * exp(-t * 9f) * attack * (0.09f + 0.06f * inten)
 
         // Schlagzeug
         if (s16 % 4 == 0) {
             val phase = 2f * PI.toFloat() * (45f * t + 90f * (1f - exp(-40f * t)) / 40f)
-            out += sin(phase) * exp(-t * 16f) * 0.38f
+            music += sin(phase) * exp(-t * 16f) * 0.38f
         }
         if (s16 == 4 || s16 == 12) {
-            out += (noise * exp(-t * 28f) * 0.5f + sin(2f * PI.toFloat() * 185f * t) * exp(-t * 35f) * 0.4f) * 0.26f
+            music += (noise * exp(-t * 28f) * 0.5f + sin(2f * PI.toFloat() * 185f * t) * exp(-t * 35f) * 0.4f) * 0.26f
         }
         if (s16 % 2 == 1 || inten > 0.5f) {
-            out += noise * exp(-t * 90f) * (if (s16 % 2 == 1) 0.09f else 0.05f)
+            music += noise * exp(-t * 90f) * (if (s16 % 2 == 1) 0.09f else 0.05f)
+        }
+
+        var out = music * volume
+
+        // Im Countdown steigt ein Ton an, der die neue Runde ankündigt
+        if (mood == MusicMood.COUNTDOWN) {
+            val p = countdownProgress.coerceIn(0f, 1f)
+            riserPhase += (180f + 900f * p * p) / SAMPLE_RATE
+            riserPhase -= floor(riserPhase)
+            out += sin(2f * PI.toFloat() * riserPhase) * 0.12f * p
+        }
+
+        out += effects(noise)
+        sampleN++
+        return out
+    }
+
+    private fun effects(noise: Float): Float {
+        var out = 0f
+        for (i in 0 until MAX_VOICES) {
+            val kind = voiceKind[i]
+            if (kind == 0) continue
+            val age = (sampleN - voiceStart[i]) / SAMPLE_RATE.toFloat()
+            val attack = (age * 600f).coerceAtMost(1f)
+            when (kind) {
+                KIND_COIN.toInt() -> {
+                    // "Ding": zwei helle Töne kurz hintereinander, der zweite klingt nach
+                    if (age > 0.5f) { voiceKind[i] = 0; continue }
+                    val p = voiceParam[i]
+                    val first = age < 0.065f
+                    val f = (if (first) 987.77f else 1318.51f) * p
+                    val env = if (first) 1f else exp(-(age - 0.065f) * 9f)
+                    out += (pulse(f * age, 0.5f) * 0.20f + sin(2f * PI.toFloat() * f * 2f * age) * 0.07f) * env * attack
+                }
+                KIND_DEATH.toInt() -> {
+                    // Absturz: fallender Ton, dumpfer Schlag und Rauschen
+                    if (age > 1.4f) { voiceKind[i] = 0; continue }
+                    val cycles = 440f * (1f - exp(-3f * age)) / 3f
+                    out += square(cycles) * 0.20f * (1f - age / 1.4f) +
+                        sin(2f * PI.toFloat() * 60f * age) * exp(-age * 4f) * 0.50f +
+                        noise * exp(-age * 7f) * 0.40f
+                }
+                KIND_GO.toInt() -> {
+                    // Start-Fanfare: kurzer aufsteigender Lauf
+                    if (age > 0.7f) { voiceKind[i] = 0; continue }
+                    val idx = (age / 0.07f).toInt().coerceAtMost(3)
+                    val f = GO_NOTES[idx]
+                    val local = age - idx * 0.07f
+                    val env = exp(-local * (if (idx < 3) 12f else 4f))
+                    out += pulse(f * age, 0.25f) * 0.18f * env * attack
+                }
+                else -> voiceKind[i] = 0
+            }
         }
         return out
     }
@@ -121,7 +250,14 @@ class ChiptuneMusic {
     private companion object {
         const val SAMPLE_RATE = 22050
         const val BPM = 150
-        const val BUFFER = 1024
+        const val BUFFER = 512
+        const val MAX_VOICES = 8
+        const val STEP_SECONDS = 60f / BPM / 4f // 16tel-Note
+        const val STEP_SAMPLES = SAMPLE_RATE * STEP_SECONDS
+
+        const val KIND_COIN = 1f
+        const val KIND_DEATH = 2f
+        const val KIND_GO = 3f
 
         // Bass-Grundtöne Am, F, C, G (A2, F2, C3, G2)
         val ROOTS = floatArrayOf(110f, 87.31f, 130.81f, 98f)
@@ -136,5 +272,8 @@ class ChiptuneMusic {
 
         // Reihenfolge der Akkordtöne im Arpeggio
         val ARP = intArrayOf(0, 1, 2, 3, 2, 1, 2, 3)
+
+        // C5, E5, G5, C6
+        val GO_NOTES = floatArrayOf(523.25f, 659.25f, 783.99f, 1046.5f)
     }
 }

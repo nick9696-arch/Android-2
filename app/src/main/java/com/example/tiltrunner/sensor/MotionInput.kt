@@ -7,6 +7,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.atan2
+import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -91,7 +92,11 @@ class MotionInput(context: Context) : SensorEventListener {
     fun steer(): Float = scaled(roll, deadzone = DEADZONE, full = STEER_FULL)
 
     /** -1 (zurück, langsamer) .. 1 (nach vorn, schneller). */
-    fun throttle(): Float = scaled(pitch, deadzone = DEADZONE, full = THROTTLE_FULL)
+    fun throttle(): Float {
+        val v = scaled(pitch, deadzone = THROTTLE_DEADZONE, full = THROTTLE_FULL)
+        // Gekrümmte Kennlinie: schon eine kleine Neigung bringt spürbar mehr Tempo
+        return if (v > 0f) v.pow(0.7f) else v
+    }
 
     /** true, wenn seit dem letzten Aufruf ein Ruck erkannt wurde. */
     fun consumeJump(): Boolean = jumpFlag.getAndSet(false)
@@ -158,6 +163,7 @@ class MotionInput(context: Context) : SensorEventListener {
         const val JUMP_COOLDOWN_NS = 350_000_000L
         val DEADZONE = Math.toRadians(2.0).toFloat()
         val STEER_FULL = Math.toRadians(18.0).toFloat()
-        val THROTTLE_FULL = Math.toRadians(12.0).toFloat()
+        val THROTTLE_DEADZONE = Math.toRadians(1.0).toFloat()
+        val THROTTLE_FULL = Math.toRadians(7.0).toFloat()
     }
 }

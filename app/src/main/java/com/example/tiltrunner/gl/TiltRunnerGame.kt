@@ -54,6 +54,9 @@ class TiltRunnerGame(
     private var objOff = 0f // Höhenversatz des gerade gezeichneten Hindernisses
     private var animTime = 0f
     private val music = ChiptuneMusic()
+    private var lastCoinCount = 0
+    private var coinCombo = 0
+    private var lastCoinTime = -10f
     private val sides = intArrayOf(-1, 1)
     private var activeMatrix: Matrix4 = Matrix4()
     private val hudMatrix = Matrix4()
@@ -124,7 +127,7 @@ class TiltRunnerGame(
         if (phase == Phase.PLAYING || phase == Phase.COUNTDOWN) {
             world = GameWorld()
             camLevel = 0f
-            phase = Phase.READY
+            setPhase(Phase.READY)
         }
     }
 
@@ -162,17 +165,29 @@ class TiltRunnerGame(
         val touched = Gdx.input.justTouched()
         when (phase) {
             Phase.READY -> if (touched) setPhase(Phase.COUNTDOWN)
-            Phase.COUNTDOWN -> if (phaseTime >= COUNTDOWN_SECONDS) {
-                // Erst jetzt kalibrieren: Die Haltung am Ende des Countdowns gilt als "geradeaus"
-                world = GameWorld()
-                camLevel = 0f
-                motion.calibrate()
-                newRecord = false
-                setPhase(Phase.PLAYING)
+            Phase.COUNTDOWN -> {
+                music.countdownProgress = (phaseTime / COUNTDOWN_SECONDS).coerceIn(0f, 1f)
+                if (phaseTime >= COUNTDOWN_SECONDS) {
+                    // Erst jetzt kalibrieren: Die Haltung am Ende des Countdowns gilt als "geradeaus"
+                    world = GameWorld()
+                    camLevel = 0f
+                    motion.calibrate()
+                    newRecord = false
+                    lastCoinCount = 0
+                    coinCombo = 0
+                    setPhase(Phase.PLAYING)
+                }
             }
             Phase.PLAYING -> {
                 // Ein Tipp auf den Bildschirm springt ebenfalls (zusätzlich zum Ruck)
                 world.update(dt, GameInput(motion.steer(), motion.throttle(), motion.consumeJump() || touched))
+                // Münzton, bei schnell hintereinander eingesammelten Coins immer höher
+                while (lastCoinCount < world.coinCount) {
+                    lastCoinCount++
+                    coinCombo = if (animTime - lastCoinTime < 1.0f) min(coinCombo + 1, 7) else 0
+                    lastCoinTime = animTime
+                    music.playCoin(coinCombo)
+                }
                 if (world.gameOver) {
                     if (world.score > highScore) {
                         highScore = world.score
@@ -195,6 +210,22 @@ class TiltRunnerGame(
     private fun setPhase(p: Phase) {
         phase = p
         phaseTime = 0f
+        when (p) {
+            Phase.READY -> music.setMood(MusicMood.READY)
+            Phase.COUNTDOWN -> {
+                music.countdownProgress = 0f
+                music.setMood(MusicMood.COUNTDOWN)
+            }
+            Phase.PLAYING -> {
+                music.setMood(MusicMood.PLAYING)
+                music.playGo()
+            }
+            Phase.GAME_OVER -> {
+                // Die Musik wird langsamer und leiser, dazu der Absturzsound
+                music.setMood(MusicMood.GAME_OVER)
+                music.playDeath()
+            }
+        }
     }
 
     // ------------------------------------------------------------------ Kamera
@@ -440,6 +471,8 @@ class TiltRunnerGame(
         val sideR = fogged(dist, baseR * 0.45f, HOR_R); val sideG = fogged(dist, baseG * 0.45f, HOR_G); val sideB = fogged(dist, baseB * 0.45f, HOR_B)
         val capR = fogged(dist, baseR * 0.7f, HOR_R); val capG = fogged(dist, baseG * 0.7f, HOR_G); val capB = fogged(dist, baseB * 0.7f, HOR_B)
         val rimR = fogged(dist, neonR, HOR_R); val rimG = fogged(dist, neonG, HOR_G); val rimB = fogged(dist, neonB, HOR_B)
+        // Lückenränder leuchten im gleichen Rosa wie das Rondell
+        val pkR = fogged(dist, 1.0f, HOR_R); val pkG = fogged(dist, 0.22f, HOR_G); val pkB = fogged(dist, 0.72f, HOR_B)
         val dashR = fogged(dist, 0.40f, HOR_R); val dashG = fogged(dist, 0.46f, HOR_G); val dashB = fogged(dist, 0.62f, HOR_B)
 
         for (j in 0 until n) {
@@ -458,6 +491,10 @@ class TiltRunnerGame(
             if (!lower && !a.banked && lo[j] < -0.06f && hi[j] > 0.06f && (floor(sMid / 1.5f).toInt() and 1) == 0) {
                 flat(a, -0.05f, 0.05f, b, -0.05f, 0.05f, 0.012f, dashR, dashG, dashB)
             }
+
+            // Rosa Leuchtstreifen an den Seitenrändern von Lücken (Innenränder, nicht die äußere Kante der Bahn)
+            if (!leftOuter) flat(a, uLa, uLa + GAP_EDGE_W, b, uLb, uLb + GAP_EDGE_W, 0.015f, pkR, pkG, pkB)
+            if (!rightOuter) flat(a, uRa - GAP_EDGE_W, uRa, b, uRb - GAP_EDGE_W, uRb, 0.015f, pkR, pkG, pkB)
 
             // Leuchtende Randleisten
             if (leftOuter) {
@@ -483,15 +520,19 @@ class TiltRunnerGame(
             // Die obere Bahn endet hier und die Hauptbahn liegt tiefer: Kante mit leuchtender Oberseite
             if (!lower && solidAfter && t.mainOffsetAt(b.s + 0.25f) < t.mainOffsetAt(sMid) - 0.01f) {
                 cap(b, uLb, uRb, 0f, -THICKNESS, capR, capG, capB)
-                cap(b, uLb, uRb, -0.04f, 0f, rimR, rimG, rimB)
+                cap(b, uLb, uRb, -0.05f, 0f, pkR, pkG, pkB)
+                flat(a, uLa, uRa, b, uLb, uRb, 0.015f, pkR, pkG, pkB)
             }
             if (!solidBefore) {
+                // Vorderkante vor der Lücke: rosa Streifen über die Breite, dazu eine rosa Kante an der Stirnfläche
                 cap(a, uLa, uRa, 0f, -THICKNESS, capR, capG, capB)
-                cap(a, uLa, uRa, -0.04f, 0f, rimR * 0.85f, rimG * 0.85f, rimB * 0.85f)
+                cap(a, uLa, uRa, -0.05f, 0f, pkR, pkG, pkB)
+                flat(a, uLa, uRa, b, uLb, uRb, 0.015f, pkR, pkG, pkB)
             }
             if (!solidAfter) {
                 cap(b, uLb, uRb, 0f, -THICKNESS, capR, capG, capB)
-                cap(b, uLb, uRb, -0.04f, 0f, rimR * 0.85f, rimG * 0.85f, rimB * 0.85f)
+                cap(b, uLb, uRb, -0.05f, 0f, pkR, pkG, pkB)
+                flat(a, uLa, uRa, b, uLb, uRb, 0.015f, pkR, pkG, pkB)
             }
         }
     }
@@ -964,6 +1005,7 @@ class TiltRunnerGame(
         const val THICKNESS = 0.6f
         const val MIN_PIECE = 0.02f
         const val RIM_W = 0.14f
+        const val GAP_EDGE_W = 0.22f
         const val RIM_H = 0.22f
         const val BALL_R = GameWorld.BALL_RADIUS
         const val COIN_R = 0.38f

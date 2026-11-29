@@ -136,6 +136,12 @@ class Track(private val random: Random) {
     private var pieceCount = 0
     private var afterRondell = false
 
+    // Rondell-Abschnitt: mehrere Stücke (rechts, links, gerade) hintereinander
+    private var rondellSegments = 0
+    private var rondellSign = 1f
+    private var rondellLastWasStraight = true
+    private var rondellFirst = false
+
     // Abzweigung: wird in drei aufeinanderfolgenden Stücken erzeugt (öffnen, Spuren, schließen)
     private var forkStage = 0
     private var forkLanes = 2
@@ -288,7 +294,7 @@ class Track(private val random: Random) {
     private fun step() {
         curv += clampDelta(pieceCurv - curv, CURV_RATE * DS)
         slope += clampDelta(pieceSlope - slope, SLOPE_RATE * DS)
-        val bankTarget = if (pieceBanked) (if (pieceCurv > 0f) BANK_SLOPE else -BANK_SLOPE) else 0f
+        val bankTarget = if (pieceBanked && pieceCurv != 0f) (if (pieceCurv > 0f) BANK_SLOPE else -BANK_SLOPE) else 0f
         bank += clampDelta(bankTarget - bank, BANK_RATE * DS)
         edgeL += clampDelta(pieceEdgeL - edgeL, pieceEdgeRate * DS)
         edgeR += clampDelta(pieceEdgeR - edgeR, pieceEdgeRate * DS)
@@ -309,6 +315,10 @@ class Track(private val random: Random) {
             nextForkStage(d)
             return
         }
+        if (rondellSegments > 0) {
+            nextRondellSegment(d)
+            return
+        }
         when {
             pieceCount == 1 -> normalPiece(70f, 0f, 0f, 0f, d)
             afterDeck -> {
@@ -321,13 +331,12 @@ class Track(private val random: Random) {
                 normalPiece(45f, 0f, 0f, 0f, d)
             }
             pieceCount >= 4 && random.nextFloat() < 0.22f -> {
-                // Rondell: breit, schräg, spiralförmig bergab. Hier gibt es Pause zum Durchatmen.
-                val sign = if (random.nextBoolean()) 1f else -1f
-                val radius = 6.5f
-                val turns = 1.25f + random.nextFloat() * 0.5f
-                val length = 2f * Math.PI.toFloat() * radius * turns
-                afterRondell = true
-                startPiece(length, sign / radius, -0.10f, true, -RONDELL_HALF_WIDTH, RONDELL_HALF_WIDTH, 0f, d, 0.1f, withCoins = false)
+                // Rondell: breit, schräg, bergab, rosa. Es wechselt zwischen Rechts-, Linkskurven und
+                // geraden Stücken zum Erholen, damit es nicht immer nur im Kreis geht.
+                rondellSegments = 3 + random.nextInt(3)
+                rondellLastWasStraight = true
+                rondellFirst = true
+                nextRondellSegment(d)
             }
             pieceCount >= 5 && pieceCount - lastForkPiece >= 3 && random.nextFloat() < 0.2f -> beginFork(d)
             pieceCount >= 6 && pieceCount - lastForkPiece >= 3 && pieceCount - lastDeckPiece >= 3 &&
@@ -344,6 +353,30 @@ class Track(private val random: Random) {
                 normalPiece(angle * radius, sign / radius, 0f, 0.5f, d)
             }
         }
+    }
+
+    private fun nextRondellSegment(d: Float) {
+        rondellSegments--
+        val first = rondellFirst
+        rondellFirst = false
+        val straight = !first && !rondellLastWasStraight && random.nextFloat() < 0.35f
+        if (straight) {
+            rondellLastWasStraight = true
+            val length = 16f + random.nextFloat() * 12f
+            startPiece(length, 0f, -0.10f, true, -RONDELL_HALF_WIDTH, RONDELL_HALF_WIDTH, 0f, d, 0.1f, withCoins = false)
+        } else {
+            // Kurve: gleiche oder entgegengesetzte Richtung wie die letzte
+            rondellSign = when {
+                first -> if (random.nextBoolean()) 1f else -1f
+                random.nextFloat() < 0.55f -> -rondellSign
+                else -> rondellSign
+            }
+            rondellLastWasStraight = false
+            val radius = 7f + random.nextFloat() * 3f
+            val angle = Math.toRadians((80 + random.nextInt(140)).toDouble()).toFloat()
+            startPiece(angle * radius, rondellSign / radius, -0.10f, true, -RONDELL_HALF_WIDTH, RONDELL_HALF_WIDTH, 0f, d, 0.1f, withCoins = false)
+        }
+        if (rondellSegments == 0) afterRondell = true
     }
 
     private fun normalPiece(length: Float, curvature: Float, slopeTarget: Float, gapChance: Float, d: Float) =
