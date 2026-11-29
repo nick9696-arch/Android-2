@@ -74,7 +74,7 @@ class GameWorldTest {
         if (reachMin < reachMax) target = target.coerceIn(reachMin, reachMax)
 
         val steer = ((centrifugal + 12f * (target - w.u)) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
-        val level = if (w.groundLevel < -0.5f) w.track.lowGaps else w.track.gaps
+        val level = if (w.track.isOnLower(w.s, w.groundLevel)) w.track.lowGaps else w.track.gaps
         val next = level.filter { it.full && it.s1 > w.s }.minByOrNull { it.s0 }
         val jump = jumping && ((next != null && next.s0 - w.s in 0f..2.5f) || barAhead)
         return GameInput(steer = steer, throttle = throttle, jump = jump)
@@ -115,7 +115,7 @@ class GameWorldTest {
         val full = w.track.gaps.first { it.full }
         while (full.s0 - w.s > 3f && !w.gameOver) w.update(1f / 60f, pilot(w, jumping = false))
         w.update(1f / 60f, GameInput(jump = true))
-        assertTrue(w.y > 0f)
+        assertTrue(w.y > w.groundLevel)
     }
 
     @Test
@@ -270,16 +270,112 @@ class GameWorldTest {
             }
             if (w.gameOver) continue
             // Dann nach rechts über den Rand rollen und fallen lassen
+            // Über den Rand rollen und fallen lassen, unten dann wieder normal weiterfahren
             time = 0f
             while (time < 3f && !w.gameOver) {
-                w.update(1f / 60f, GameInput(throttle = -1f, steer = if (w.u < 2.2f) 1f else 0f)); time += 1f / 60f
+                val over = w.grounded && w.groundLevel > -1f && w.u < 2.2f
+                w.update(1f / 60f, if (over) GameInput(throttle = -1f, steer = 1f) else pilot(w)); time += 1f / 60f
             }
             if (!w.gameOver) {
-                assertTrue("Seed $seed: Kugel nicht auf der unteren Bahn (y=${w.y})", w.y < -2f && w.grounded)
+                assertTrue("Seed $seed: Kugel nicht auf der unteren Bahn (y=${w.y})", w.y < -2f && w.groundLevel < -2f)
                 tested++
             }
         }
         assertTrue("Kein Test lief durch", tested > 0)
+    }
+
+    @Test
+    fun lowerTrackContinuesAsTheMainTrack() {
+        // Von der oberen Bahn fallen, unten weiterfahren: die untere Bahn muss über den Abschnitt hinaus weiterlaufen
+        var tested = 0
+        for (seed in 1..10) {
+            val w = GameWorld(Random(seed))
+            val t = w.track
+            t.ensure(3000f)
+            val deck = t.decks.firstOrNull { it.s0 < 900f } ?: continue
+            var time = 0f
+            while (w.s < deck.s0 + 6f && !w.gameOver && time < 400f) {
+                w.update(1f / 60f, pilot(w)); time += 1f / 60f
+            }
+            if (w.gameOver) continue
+            // Über den Rand rollen und fallen lassen, unten dann wieder normal weiterfahren
+            time = 0f
+            while (time < 3f && !w.gameOver) {
+                val over = w.grounded && w.groundLevel > -1f && w.u < 2.2f
+                w.update(1f / 60f, if (over) GameInput(throttle = -1f, steer = 1f) else pilot(w)); time += 1f / 60f
+            }
+            if (w.gameOver || w.groundLevel > -2f) continue
+            // Unten mit dem Autopiloten weiter, bis weit hinter das Ende des Abschnitts
+            time = 0f
+            while (w.s < deck.s1 + 40f && !w.gameOver && time < 400f) {
+                w.update(1f / 60f, pilot(w)); time += 1f / 60f
+            }
+            while (!w.grounded && !w.gameOver) w.update(1f / 60f, pilot(w))
+            assertFalse("Seed $seed: unten gestorben bei s=${w.s}", w.gameOver)
+            assertTrue("Seed $seed: nicht auf der Hauptbahn (y=${w.y}, soll=${t.mainOffsetAt(w.s)})",
+                kotlin.math.abs(w.y - t.mainOffsetAt(w.s)) < 0.1f && w.grounded)
+            // Und sie liegt dauerhaft tiefer als der Anfang
+            assertTrue(t.mainOffsetAt(w.s) <= -deck.depth + 0.01f)
+            tested++
+        }
+        assertTrue("Kein Test lief durch", tested > 0)
+    }
+
+    @Test
+    fun staying_upstairs_drops_at_the_end_of_the_section() {
+        var tested = 0
+        for (seed in 1..10) {
+            val w = GameWorld(Random(seed))
+            val t = w.track
+            t.ensure(3000f)
+            val deck = t.decks.firstOrNull { it.s0 < 900f } ?: continue
+            var time = 0f
+            while (w.s < deck.s1 + 25f && !w.gameOver && time < 600f) {
+                w.update(1f / 60f, pilot(w)); time += 1f / 60f
+            }
+            if (w.gameOver) continue
+            while (!w.grounded && !w.gameOver) w.update(1f / 60f, pilot(w))
+            assertTrue("Seed $seed: nicht gelandet", w.grounded && kotlin.math.abs(w.y - t.mainOffsetAt(w.s)) < 0.1f)
+            assertTrue(w.y <= -deck.depth + 0.1f)
+            tested++
+        }
+        assertTrue("Kein Test lief durch", tested > 0)
+    }
+
+    @Test
+    fun coinsExistAndCanBeCollected() {
+        var tested = 0
+        for (seed in 1..10) {
+            val w = GameWorld(Random(seed))
+            w.track.ensure(300f)
+            // Erster Boden-Coin, vor dem keine Lücke und kein Hindernis mehr liegt
+            val blocker = (w.track.gaps.map { it.s0 } + w.track.obstacles.map { it.s }).minOrNull() ?: 1e9f
+            val coin = w.track.coins.firstOrNull { it.layer == 0 && it.s < blocker - 6f && it.h < 0.6f } ?: continue
+            var time = 0f
+            while (w.s < coin.s + 4f && !w.gameOver && time < 60f) {
+                val steer = ((coin.u - w.u) * 12f / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
+                w.update(1f / 60f, GameInput(steer = steer, throttle = -1f)); time += 1f / 60f
+            }
+            assertTrue("Seed $seed: Coin nicht eingesammelt", coin.taken && w.coinCount > 0)
+            tested++
+        }
+        assertTrue("Keine Coins gefunden", tested > 0)
+    }
+
+    @Test
+    fun aJumpRequestThatComesSlightlyEarlyIsKept() {
+        val w = GameWorld(Random(1))
+        val gap = w.track.gaps.first { it.full }
+        // Ein Tipp, kurz bevor die Lücke in Reichweite kommt
+        while (gap.s0 - w.s > GameWorld.JUMP_ALLOW_RANGE + 1f) w.update(1f / 60f, pilot(w, jumping = false))
+        w.update(1f / 60f, GameInput(throttle = -1f, jump = true))
+        assertTrue(w.y <= w.groundLevel)
+        var jumped = false
+        repeat(40) {
+            w.update(1f / 60f, pilot(w, jumping = false))
+            if (w.y > w.groundLevel + 0.05f) jumped = true
+        }
+        assertTrue("Gemerkter Sprung wurde nicht ausgeführt", jumped)
     }
 
     @Test

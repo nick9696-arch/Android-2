@@ -1,5 +1,6 @@
 package com.example.tiltrunner.game
 
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
@@ -82,11 +83,17 @@ class Obstacle(
 }
 
 /**
- * Doppeldecker-Abschnitt: Unter der oberen Strecke liegt von s0 bis s1 eine zweite Bahn, die etwas breiter ist.
- * Wer von der oberen Bahn fällt (über den Rand oder durch eine Lücke), landet darauf. Zum Ende hin
- * (ramp) steigt sie an und trifft wieder auf die obere Bahn.
+ * Doppeldecker-Abschnitt: Unter der oberen Strecke liegt von s0 bis s1 eine zweite Bahn (depth tiefer, auf jeder
+ * Seite overhang breiter). Wer von der oberen Bahn fällt, landet darauf. Am Ende (s1) endet die obere Bahn,
+ * die untere läuft als Hauptstrecke weiter, also bleibt es dauerhaft depth tiefer. Zum Ende hin wird die untere
+ * Bahn über die Länge taper wieder so schmal wie die normale Strecke.
  */
-class Deck(val s0: Float, val s1: Float, val depth: Float, val ramp: Float, val overhang: Float)
+class Deck(val s0: Float, val s1: Float, val depth: Float, val taper: Float, val overhang: Float)
+
+/** Sammelbares Teil. layer 0 = Hauptbahn, 1 = untere Bahn im Doppeldecker; h = Höhe über der Bahn. */
+class Coin(val s: Float, val u: Float, val layer: Int, val h: Float) {
+    var taken = false
+}
 
 /** Eine Abzweigung: von s0 bis s1; nur die Spur mit dem seitlichen Abstand survivorU führt weiter. */
 class Fork(val s0: Float, val s1: Float, val survivorU: Float)
@@ -103,6 +110,8 @@ class Track(private val random: Random) {
     val forks = ArrayList<Fork>()
     val decks = ArrayList<Deck>()
     val obstacles = ArrayList<Obstacle>()
+    val coins = ArrayList<Coin>()
+    private var droppedBase = 0f // Summe der Tiefen schon verworfener Doppeldecker
     val lowGaps = ArrayList<Gap>() // Lücken in der unteren Bahn
 
     // Zustand des Generators
@@ -134,6 +143,7 @@ class Track(private val random: Random) {
     private var forkStartS = 0f
     private var lastForkPiece = -100
     private var lastDeckPiece = -100
+    private var afterDeck = false
 
     init {
         samples += Sample(0f, 0f, 0f, 0f, 0f, 0f, 0f, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, false)
@@ -199,19 +209,31 @@ class Track(private val random: Random) {
     // ------------------------------------------------------------ Untere Bahn
 
     private fun deckAt(s: Float): Deck? {
-        for (d in decks) if (s >= d.s0 && s <= d.s1) return d
+        for (d in decks) if (s >= d.s0 && s < d.s1) return d
         return null
     }
 
-    /** Wie tief die untere Bahn unter der oberen liegt (0 = keine untere Bahn). */
-    fun depthAt(s: Float): Float {
-        val d = deckAt(s) ?: return 0f
-        return if (s <= d.s1 - d.ramp) d.depth else d.depth * ((d.s1 - s) / d.ramp)
+    /** Höhenversatz der Hauptbahn an der Stelle s (0 am Anfang, nach jedem Doppeldecker eine Stufe tiefer). */
+    fun mainOffsetAt(s: Float): Float {
+        var drop = droppedBase
+        for (d in decks) if (d.s1 <= s) drop += d.depth
+        return -drop
     }
+
+    /** Höhenversatz der unteren Bahn (ohne Doppeldecker identisch mit der Hauptbahn). */
+    fun lowerOffsetAt(s: Float): Float = mainOffsetAt(s) - (deckAt(s)?.depth ?: 0f)
+
+    /** Höhe der tiefsten Bahn an der Stelle s. */
+    fun lowestAt(s: Float): Float = lowerOffsetAt(s)
+
+    /** true, wenn man auf Höhe level in einem Doppeldecker-Abschnitt auf der unteren Bahn steht. */
+    fun isOnLower(s: Float, level: Float): Boolean = deckAt(s) != null && level < mainOffsetAt(s) - 0.5f
+
+    fun hasDeckAt(s: Float): Boolean = deckAt(s) != null
 
     private fun overhangAt(s: Float): Float {
         val d = deckAt(s) ?: return 0f
-        return d.overhang * depthAt(s) / d.depth
+        return if (s <= d.s1 - d.taper) d.overhang else d.overhang * (d.s1 - s) / d.taper
     }
 
     fun lowerMinAt(s: Float): Float = uMinAt(s) - overhangAt(s)
@@ -253,7 +275,10 @@ class Track(private val random: Random) {
         }
         gaps.removeAll { it.s1 < s - KEEP_BEHIND }
         forks.removeAll { it.s1 < s - KEEP_BEHIND }
-        decks.removeAll { it.s1 < s - KEEP_BEHIND }
+        val old = decks.filter { it.s1 < s - KEEP_BEHIND }
+        for (d in old) droppedBase += d.depth
+        decks.removeAll(old.toSet())
+        coins.removeAll { it.s < s - KEEP_BEHIND }
         obstacles.removeAll { it.s < s - KEEP_BEHIND }
         lowGaps.removeAll { it.s1 < s - KEEP_BEHIND }
     }
@@ -286,6 +311,11 @@ class Track(private val random: Random) {
         }
         when {
             pieceCount == 1 -> normalPiece(45f, 0f, 0f, 0f, d)
+            afterDeck -> {
+                // Nach dem Abstieg Platz zum Landen und Sortieren
+                afterDeck = false
+                normalPiece(30f, 0f, 0f, 0f, d)
+            }
             afterRondell -> {
                 afterRondell = false
                 normalPiece(25f, 0f, 0f, 0f, d)
@@ -297,11 +327,11 @@ class Track(private val random: Random) {
                 val turns = 1.25f + random.nextFloat() * 0.5f
                 val length = 2f * Math.PI.toFloat() * radius * turns
                 afterRondell = true
-                startPiece(length, sign / radius, -0.10f, true, -RONDELL_HALF_WIDTH, RONDELL_HALF_WIDTH, 0f, d, 0.1f)
+                startPiece(length, sign / radius, -0.10f, true, -RONDELL_HALF_WIDTH, RONDELL_HALF_WIDTH, 0f, d, 0.1f, withCoins = false)
             }
             pieceCount >= 5 && pieceCount - lastForkPiece >= 3 && random.nextFloat() < 0.2f -> beginFork(d)
-            pieceCount >= 6 && pieceCount - lastForkPiece >= 3 && pieceCount - lastDeckPiece >= 4 &&
-                random.nextFloat() < 0.2f -> deckPiece(d)
+            pieceCount >= 6 && pieceCount - lastForkPiece >= 3 && pieceCount - lastDeckPiece >= 3 &&
+                random.nextFloat() < 0.3f -> deckPiece(d)
             random.nextFloat() < 0.4f -> {
                 val length = 30f + random.nextFloat() * 40f
                 normalPiece(length, 0f, -0.07f + random.nextFloat() * 0.12f, 1f, d)
@@ -321,6 +351,7 @@ class Track(private val random: Random) {
     private fun startPiece(
         length: Float, curvature: Float, slopeTarget: Float, banked: Boolean,
         edgeLeft: Float, edgeRight: Float, gapChance: Float, d: Float, edgeRate: Float,
+        withCoins: Boolean = true,
     ) {
         pieceLeft = length
         pieceCurv = curvature
@@ -330,20 +361,22 @@ class Track(private val random: Random) {
         pieceEdgeR = edgeRight
         pieceEdgeRate = edgeRate
         if (gapChance > 0f) placeGaps(gs, gs + length, gapChance, d)
+        if (withCoins) placeCoins(gs, gs + length)
     }
 
     // ------------------------------------------------------------ Doppeldecker
 
     private fun deckPiece(d: Float) {
         lastDeckPiece = pieceCount
+        afterDeck = true
         val s0 = gs
         val length = DECK_LENGTH
         // Obere Bahn: gerade, mit normalen Lücken. Fällt man hinein, landet man auf der unteren Bahn.
         startPiece(length, 0f, 0f, false, -BASE_HALF_WIDTH, BASE_HALF_WIDTH, 0.7f, d, NORMAL_EDGE_RATE)
-        decks += Deck(s0, s0 + length, DECK_DEPTH, DECK_RAMP, DECK_OVERHANG)
-        // Untere Bahn: ein bis zwei durchgehende Lücken, nicht im ansteigenden Endstück
+        decks += Deck(s0, s0 + length, DECK_DEPTH, DECK_TAPER, DECK_OVERHANG)
+        // Untere Bahn: ein bis zwei durchgehende Lücken, nicht im verengenden Endstück
         var cursor = s0 + 16f
-        val last = s0 + length - DECK_RAMP - 8f
+        val last = s0 + length - DECK_TAPER - 8f
         while (cursor < last) {
             val len = 2.2f + random.nextFloat() * 0.8f
             if (random.nextFloat() < 0.8f && cursor + len < last) {
@@ -351,6 +384,52 @@ class Track(private val random: Random) {
             }
             cursor += len + 18f + random.nextFloat() * 8f
         }
+        // Coins unten: lohnt sich, sich fallen zu lassen
+        var cs = s0 + 8f
+        while (cs < s0 + length - DECK_TAPER) {
+            if (random.nextFloat() < 0.75f) coinLine(cs, 1, -2.2f + random.nextFloat() * 4.4f)
+            cs += 20f + random.nextFloat() * 8f
+        }
+        for (g in lowGaps) if (g.s0 >= s0 && g.s1 <= s0 + length && random.nextFloat() < 0.6f) coinArc(g, 1)
+    }
+
+    // ------------------------------------------------------------ Coins
+
+    private fun placeCoins(from: Float, to: Float) {
+        var s = from + 6f
+        while (s < to - 10f) {
+            if (random.nextFloat() < 0.6f) coinLine(s, 0, -0.9f + random.nextFloat() * 1.8f)
+            s += 20f + random.nextFloat() * 14f
+        }
+        for (g in gaps) if (g.full && g.s0 >= from && g.s1 <= to && random.nextFloat() < 0.6f) coinArc(g, 0)
+    }
+
+    private fun coinLine(s0: Float, layer: Int, u: Float) {
+        val n = 5 + random.nextInt(3)
+        for (k in 0 until n) {
+            val s = s0 + k * 1.6f
+            if (!coinSpotFree(s, u, layer)) continue
+            coins += Coin(s, u, layer, 0.45f)
+        }
+    }
+
+    /** Coins in einem Bogen über einer Lücke: sie liegen auf der Flugbahn eines Sprungs. */
+    private fun coinArc(g: Gap, layer: Int) {
+        val mid = (g.s0 + g.s1) / 2f
+        for (k in 0..4) {
+            val x = (k - 2) / 2f
+            coins += Coin(mid + (k - 2) * 2f, 0f, layer, 0.45f + 0.75f * (1f - x * x))
+        }
+    }
+
+    private fun coinSpotFree(s: Float, u: Float, layer: Int): Boolean {
+        if (layer == 0) {
+            if (gaps.any { s > it.s0 - 0.8f && s < it.s1 + 0.8f && u > it.u0 - 0.5f && u < it.u1 + 0.5f }) return false
+            return obstacles.none {
+                abs(it.s - s) < 2f && (it.kind != ObstacleKind.BLOCK || abs(it.u - u) < 1.1f)
+            }
+        }
+        return lowGaps.none { s > it.s0 - 0.8f && s < it.s1 + 0.8f }
     }
 
     // ------------------------------------------------------------ Abzweigung
@@ -367,7 +446,7 @@ class Track(private val random: Random) {
         forkStage = 1
         val h = forkHalfWidth(forkLanes)
         // 1. Die Strecke wird breiter
-        startPiece(20f, 0f, 0f, false, -h, h, 0f, d, FORK_EDGE_RATE)
+        startPiece(20f, 0f, 0f, false, -h, h, 0f, d, FORK_EDGE_RATE, withCoins = false)
     }
 
     private fun nextForkStage(d: Float) {
@@ -376,7 +455,7 @@ class Track(private val random: Random) {
             forkStage = 2
             // 2. Mehrere Spuren mit Lücken dazwischen. Nur eine Spur führt weiter, die anderen enden im Leeren.
             val length = 45f
-            startPiece(length, 0f, 0f, false, -h, h, 0f, d, FORK_EDGE_RATE)
+            startPiece(length, 0f, 0f, false, -h, h, 0f, d, FORK_EDGE_RATE, withCoins = false)
             val cut = gs + 28f
             for (i in 0 until forkLanes - 1) {
                 val c = laneCenter(i, forkLanes)
@@ -395,7 +474,7 @@ class Track(private val random: Random) {
             // 3. Die Strecke verengt sich auf die überlebende Spur
             val c = laneCenter(forkSurvivor, forkLanes)
             val length = CLOSE_LENGTH
-            startPiece(length, 0f, 0f, false, c - BASE_HALF_WIDTH, c + BASE_HALF_WIDTH, 0f, d, FORK_EDGE_RATE)
+            startPiece(length, 0f, 0f, false, c - BASE_HALF_WIDTH, c + BASE_HALF_WIDTH, 0f, d, FORK_EDGE_RATE, withCoins = false)
             forks += Fork(forkStartS, gs + length, c)
         }
     }
@@ -470,8 +549,8 @@ class Track(private val random: Random) {
         private const val CLOSE_LENGTH = 25f
         private const val DECK_LENGTH = 80f
         private const val DECK_DEPTH = 4f
-        private const val DECK_RAMP = 15f
-        private const val DECK_OVERHANG = 1.5f
+        private const val DECK_TAPER = 15f
+        private const val DECK_OVERHANG = 2f
         private const val FULL_GAP_HALF_WIDTH = 8f
         const val LANE_WIDTH = 2.0f
         const val VOID_WIDTH = 0.8f

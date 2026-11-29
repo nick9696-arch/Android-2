@@ -4,11 +4,8 @@ import com.badlogic.gdx.ApplicationAdapter
 import com.badlogic.gdx.Gdx
 import com.badlogic.gdx.graphics.GL20
 import com.badlogic.gdx.graphics.PerspectiveCamera
-import com.badlogic.gdx.graphics.g2d.BitmapFont
-import com.badlogic.gdx.graphics.g2d.SpriteBatch
 import com.badlogic.gdx.graphics.glutils.ImmediateModeRenderer20
 import com.badlogic.gdx.math.Matrix4
-import com.badlogic.gdx.utils.Align
 import com.example.tiltrunner.data.Settings
 import com.example.tiltrunner.game.Frame
 import com.example.tiltrunner.game.GameInput
@@ -19,6 +16,8 @@ import com.example.tiltrunner.game.Sample
 import com.example.tiltrunner.game.Track
 import com.example.tiltrunner.sensor.MotionInput
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
@@ -27,6 +26,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 private enum class Phase { READY, COUNTDOWN, PLAYING, GAME_OVER }
 
@@ -41,8 +41,6 @@ class TiltRunnerGame(
 
     private lateinit var camera: PerspectiveCamera
     private lateinit var gfx: ImmediateModeRenderer20
-    private lateinit var batch: SpriteBatch
-    private lateinit var font: BitmapFont
 
     private var world = GameWorld()
     private var phase = Phase.READY
@@ -52,6 +50,11 @@ class TiltRunnerGame(
     private var rondellBlend = 0f
     private var camLevel = 0f
     private var lowerPass = false
+    private var layerOff = 0f // Höhenversatz der gerade gezeichneten Bahn
+    private var objOff = 0f // Höhenversatz des gerade gezeichneten Hindernisses
+    private var animTime = 0f
+    private var activeMatrix: Matrix4 = Matrix4()
+    private val hudMatrix = Matrix4()
 
     private var vertexCount = 0
     private val ballFrame = Frame()
@@ -98,8 +101,6 @@ class TiltRunnerGame(
         camera.near = 0.3f
         camera.far = 200f
         gfx = ImmediateModeRenderer20(MAX_VERTICES, false, true, 0)
-        batch = SpriteBatch()
-        font = BitmapFont()
         highScore = settings.highScore
         resize(Gdx.graphics.width, Gdx.graphics.height)
     }
@@ -108,7 +109,6 @@ class TiltRunnerGame(
         camera.viewportWidth = width.toFloat()
         camera.viewportHeight = height.toFloat()
         camera.update()
-        font.data.setScale(height / 520f)
     }
 
     override fun pause() {
@@ -122,6 +122,7 @@ class TiltRunnerGame(
 
     override fun render() {
         val dt = Gdx.graphics.deltaTime
+        animTime += dt
         update(dt)
 
         Gdx.gl.glClearColor(HOR_R, HOR_G, HOR_B, 1f)
@@ -132,10 +133,12 @@ class TiltRunnerGame(
         Gdx.gl.glEnable(GL20.GL_DEPTH_TEST)
 
         updateCamera(dt)
-        gfx.begin(camera.combined, GL20.GL_TRIANGLES)
+        activeMatrix = camera.combined
+        gfx.begin(activeMatrix, GL20.GL_TRIANGLES)
         vertexCount = 0
         drawTrack()
         drawObstacles()
+        drawCoins()
         drawShadow()
         drawBall()
         gfx.end()
@@ -160,9 +163,8 @@ class TiltRunnerGame(
                 setPhase(Phase.PLAYING)
             }
             Phase.PLAYING -> {
-                // Ohne Beschleunigungssensor (z. B. Emulator) springt ein Tipp auf den Bildschirm
-                val tapJump = touched && !motion.hasSensors
-                world.update(dt, GameInput(motion.steer(), motion.throttle(), motion.consumeJump() || tapJump))
+                // Ein Tipp auf den Bildschirm springt ebenfalls (zusätzlich zum Ruck)
+                world.update(dt, GameInput(motion.steer(), motion.throttle(), motion.consumeJump() || touched))
                 if (world.gameOver) {
                     if (world.score > highScore) {
                         highScore = world.score
@@ -239,7 +241,7 @@ class TiltRunnerGame(
     private fun ensureRoom(n: Int) {
         if (vertexCount + n > MAX_VERTICES) {
             gfx.end()
-            gfx.begin(camera.combined, GL20.GL_TRIANGLES)
+            gfx.begin(activeMatrix, GL20.GL_TRIANGLES)
             vertexCount = 0
         }
     }
@@ -256,25 +258,55 @@ class TiltRunnerGame(
         vert(ax, ay, az, r, g, b); vert(cx, cy, cz, r, g, b); vert(dx, dy, dz, r, g, b)
     }
 
-    /** Himmel: Verlauf von dunkelblau oben zum violetten Horizont, passend zur Nebelfarbe der Bahn. */
+    /**
+     * Himmel: Verlauf von dunkelblau oben zum violetten Horizont (passend zur Nebelfarbe der Bahn)
+     * und eine gestreifte Retro-Sonne am Horizont.
+     */
     private fun drawSky() {
+        val w = Gdx.graphics.width.toFloat()
+        val h = Gdx.graphics.height.toFloat()
+        // Horizont im Bild aus der Kameraneigung (NDC, -1 unten bis 1 oben)
+        val pitch = asin(camera.direction.y.coerceIn(-1f, 1f))
+        val hy = (-tan(pitch) / tan(FOV * PI.toFloat() / 360f)).coerceIn(-0.8f, 1f)
+
+        activeMatrix = identity
         gfx.begin(identity, GL20.GL_TRIANGLES)
         fun v(x: Float, y: Float, r: Float, g: Float, b: Float) {
             gfx.color(r, g, b, 1f)
             gfx.vertex(x, y, 0f)
         }
-        val horizonY = -0.15f
-        v(-1f, 1f, SKY_TOP_R, SKY_TOP_G, SKY_TOP_B); v(1f, 1f, SKY_TOP_R, SKY_TOP_G, SKY_TOP_B); v(1f, horizonY, HOR_R, HOR_G, HOR_B)
-        v(-1f, 1f, SKY_TOP_R, SKY_TOP_G, SKY_TOP_B); v(1f, horizonY, HOR_R, HOR_G, HOR_B); v(-1f, horizonY, HOR_R, HOR_G, HOR_B)
-        v(-1f, horizonY, HOR_R, HOR_G, HOR_B); v(1f, horizonY, HOR_R, HOR_G, HOR_B); v(1f, -1f, HOR_R, HOR_G, HOR_B)
-        v(-1f, horizonY, HOR_R, HOR_G, HOR_B); v(1f, -1f, HOR_R, HOR_G, HOR_B); v(-1f, -1f, HOR_R, HOR_G, HOR_B)
+        if (hy < 1f) {
+            v(-1f, 1f, SKY_TOP_R, SKY_TOP_G, SKY_TOP_B); v(1f, 1f, SKY_TOP_R, SKY_TOP_G, SKY_TOP_B); v(1f, hy, HOR_R, HOR_G, HOR_B)
+            v(-1f, 1f, SKY_TOP_R, SKY_TOP_G, SKY_TOP_B); v(1f, hy, HOR_R, HOR_G, HOR_B); v(-1f, hy, HOR_R, HOR_G, HOR_B)
+        }
+        // Sonne: Halbkreis aus waagerechten Streifen, unten mit Lücken
+        val rx = 0.5f
+        val ry = rx * w / h
+        val bands = 14
+        for (k in 0 until bands) {
+            if (k < 9 && k % 3 == 1) continue
+            val t0 = k.toFloat() / bands
+            val t1 = (k + 1f) / bands
+            val y0 = hy + ry * t0
+            val y1 = hy + ry * t1
+            val hw0 = rx * sqrt(1f - t0 * t0)
+            val hw1 = rx * sqrt(1f - t1 * t1)
+            val cr = 1.0f
+            val cg = 0.2f + 0.65f * t0
+            val cb = 0.6f - 0.35f * t0
+            v(-hw0, y0, cr, cg, cb); v(hw0, y0, cr, cg, cb); v(hw1, y1, cr, cg, cb)
+            v(-hw0, y0, cr, cg, cb); v(hw1, y1, cr, cg, cb); v(-hw1, y1, cr, cg, cb)
+        }
+        if (hy > -1f) {
+            v(-1f, hy, HOR_R, HOR_G, HOR_B); v(1f, hy, HOR_R, HOR_G, HOR_B); v(1f, -1f, HOR_R, HOR_G, HOR_B)
+            v(-1f, hy, HOR_R, HOR_G, HOR_B); v(1f, -1f, HOR_R, HOR_G, HOR_B); v(-1f, -1f, HOR_R, HOR_G, HOR_B)
+        }
         gfx.end()
     }
 
     // Punkt auf der Strecke: seitlicher Abstand u von der Mitte des Samples, dy über der Oberfläche
     private fun px(sm: Sample, u: Float) = sm.x + sm.rightX * u
-    private fun py(sm: Sample, u: Float, dy: Float) =
-        sm.y - sm.bank * u + dy - (if (lowerPass) world.track.depthAt(sm.s) else 0f)
+    private fun py(sm: Sample, u: Float, dy: Float) = sm.y - sm.bank * u + dy + layerOff
     private fun pz(sm: Sample, u: Float) = sm.z + sm.rightZ * u
 
     /** Waagerechte Fläche zwischen zwei Samples, von u1 bis u2 (je Sample), in der Höhe dy. */
@@ -348,7 +380,8 @@ class TiltRunnerGame(
     private fun drawSlab(t: Track, a: Sample, b: Sample, dist: Float) {
         val lower = lowerPass
         val sMid = (a.s + b.s) / 2f
-        if (lower && t.depthAt(sMid) <= 0f) return
+        if (lower && !t.hasDeckAt(sMid)) return
+        layerOff = if (lower) t.lowerOffsetAt(sMid) else t.mainOffsetAt(sMid)
         val aMin = if (lower) t.lowerMinAt(a.s) else a.uMin
         val aMax = if (lower) t.lowerMaxAt(a.s) else a.uMax
         val bMin = if (lower) t.lowerMinAt(b.s) else b.uMin
@@ -427,7 +460,17 @@ class TiltRunnerGame(
             // Stirnflächen an Lückenrändern, mit leuchtender Kante oben
             val mid = (lo[j] + hi[j]) / 2f
             val solidBefore = if (lower) t.lowerSolid(a.s - 0.25f, mid) else t.isSolid(a.s - 0.25f, mid)
-            val solidAfter = if (lower) t.lowerSolid(b.s + 0.25f, mid) else t.isSolid(b.s + 0.25f, mid)
+            // Am Ende des Doppeldeckers läuft die untere Bahn auf gleicher Höhe als Hauptbahn weiter
+            val solidAfter = if (lower) {
+                t.lowerSolid(b.s + 0.25f, mid) || (!t.hasDeckAt(b.s + 0.25f) && t.isSolid(b.s + 0.25f, mid))
+            } else {
+                t.isSolid(b.s + 0.25f, mid)
+            }
+            // Die obere Bahn endet hier und die Hauptbahn liegt tiefer: Kante mit leuchtender Oberseite
+            if (!lower && solidAfter && t.mainOffsetAt(b.s + 0.25f) < t.mainOffsetAt(sMid) - 0.01f) {
+                cap(b, uLb, uRb, 0f, -THICKNESS, capR, capG, capB)
+                cap(b, uLb, uRb, -0.04f, 0f, rimR, rimG, rimB)
+            }
             if (!solidBefore) {
                 cap(a, uLa, uRa, 0f, -THICKNESS, capR, capG, capB)
                 cap(a, uLa, uRa, -0.04f, 0f, rimR * 0.85f, rimG * 0.85f, rimB * 0.85f)
@@ -443,7 +486,7 @@ class TiltRunnerGame(
 
     // Punkt im Rahmen eines Streckenpunkts: u seitlich, d entlang der Strecke, y Höhe
     private fun ox(f: Frame, u: Float, d: Float) = f.x + f.rightX * u + f.dirX * d
-    private fun oy(f: Frame, u: Float, y: Float) = f.y - f.bank * u + y
+    private fun oy(f: Frame, u: Float, y: Float) = f.y - f.bank * u + y + objOff
     private fun oz(f: Frame, u: Float, d: Float) = f.z + f.rightZ * u + f.dirZ * d
 
     private fun quadO(
@@ -479,11 +522,60 @@ class TiltRunnerGame(
             val dist = o.s - world.s
             if (dist < -VIEW_BEHIND || dist > VIEW_AHEAD) continue
             t.frame(o.s, obsFrame)
+            objOff = t.mainOffsetAt(o.s)
             when (o.kind) {
                 ObstacleKind.BLOCK -> drawBlock(o, dist)
                 ObstacleKind.BAR -> drawBar(o, dist)
                 ObstacleKind.PENDULUM -> drawPendulum(o, dist)
             }
+        }
+        objOff = 0f
+    }
+
+    // ------------------------------------------------------------------ Zeichnen: Coins
+
+    private fun drawCoins() {
+        val t = world.track
+        for (c in t.coins) {
+            if (c.taken) continue
+            val dist = c.s - world.s
+            if (dist < -5f || dist > 90f) continue
+            val f = obsFrame
+            t.frame(c.s, f)
+            val off = if (c.layer == 0) t.mainOffsetAt(c.s) else t.lowerOffsetAt(c.s)
+            val cx = f.x + f.rightX * c.u
+            val cz = f.z + f.rightZ * c.u
+            val cy = f.y - f.bank * c.u + off + c.h + sin(animTime * 3f + c.s) * 0.06f
+            // Die Münze steht aufrecht und dreht sich um die Hochachse
+            val a = animTime * 4f + c.s * 0.6f
+            val ax = f.rightX * cos(a) + f.dirX * sin(a)
+            val az = f.rightZ * cos(a) + f.dirZ * sin(a)
+            val nx = -f.rightX * sin(a) + f.dirX * cos(a)
+            val nz = -f.rightZ * sin(a) + f.dirZ * cos(a)
+            val face = 0.75f + 0.25f * abs(sin(a))
+            disc(cx, cy, cz, ax, az, nx, nz, COIN_R, 0f,
+                fogged(dist, 1.0f * face, HOR_R), fogged(dist, 0.78f * face, HOR_G), fogged(dist, 0.1f * face, HOR_B))
+            for (side in intArrayOf(-1, 1)) {
+                disc(cx, cy, cz, ax, az, nx, nz, COIN_R * 0.62f, 0.025f * side,
+                    fogged(dist, 1.0f, HOR_R), fogged(dist, 0.93f * face, HOR_G), fogged(dist, 0.45f * face, HOR_B))
+            }
+        }
+    }
+
+    private fun disc(
+        cx: Float, cy: Float, cz: Float, ax: Float, az: Float, nx: Float, nz: Float,
+        radius: Float, off: Float, r: Float, g: Float, b: Float,
+    ) {
+        val segs = 12
+        ensureRoom(segs * 3)
+        val mx = cx + nx * off
+        val mz = cz + nz * off
+        for (i in 0 until segs) {
+            val a0 = (2.0 * PI * i / segs).toFloat()
+            val a1 = (2.0 * PI * (i + 1) / segs).toFloat()
+            vert(mx, cy, mz, r, g, b)
+            vert(mx + ax * cos(a0) * radius, cy + sin(a0) * radius, mz + az * cos(a0) * radius, r, g, b)
+            vert(mx + ax * cos(a1) * radius, cy + sin(a1) * radius, mz + az * cos(a1) * radius, r, g, b)
         }
     }
 
@@ -633,57 +725,156 @@ class TiltRunnerGame(
         }
     }
 
-    // ------------------------------------------------------------------ Anzeige (HUD)
+    // ------------------------------------------------------------------ Anzeige (HUD) im Arcade-Stil
+
+    private fun q2(x0: Float, y0: Float, x1: Float, y1: Float, r: Float, g: Float, b: Float, a: Float) {
+        ensureRoom(6)
+        gfx.color(r, g, b, a); gfx.vertex(x0, y0, 0f)
+        gfx.color(r, g, b, a); gfx.vertex(x1, y0, 0f)
+        gfx.color(r, g, b, a); gfx.vertex(x1, y1, 0f)
+        gfx.color(r, g, b, a); gfx.vertex(x0, y0, 0f)
+        gfx.color(r, g, b, a); gfx.vertex(x1, y1, 0f)
+        gfx.color(r, g, b, a); gfx.vertex(x0, y1, 0f)
+        vertexCount += 6
+    }
+
+    private fun textWidth(t: String, px: Float) = if (t.isEmpty()) 0f else t.length * 6f * px - px
+
+    /** Pixeltext, (x, y) ist links unten. */
+    private fun drawText(t: String, x: Float, y: Float, px: Float, r: Float, g: Float, b: Float, a: Float = 1f) {
+        var cx = x
+        for (ch in t) {
+            val rows = PixelFont.rows(ch)
+            for (row in 0 until PixelFont.HEIGHT) {
+                val bits = rows[row]
+                for (col in 0 until PixelFont.WIDTH) {
+                    if ((bits shr (PixelFont.WIDTH - 1 - col)) and 1 == 1) {
+                        q2(cx + col * px, y + (PixelFont.HEIGHT - 1 - row) * px, cx + (col + 1) * px,
+                            y + (PixelFont.HEIGHT - row) * px, r, g, b, a)
+                    }
+                }
+            }
+            cx += 6f * px
+        }
+    }
+
+    /** Text mit dunklem Schatten, links ausgerichtet. */
+    private fun textL(t: String, x: Float, y: Float, px: Float, r: Float, g: Float, b: Float) {
+        drawText(t, x + px * 0.7f, y - px * 0.7f, px, 0f, 0f, 0f, 0.75f)
+        drawText(t, x, y, px, r, g, b)
+    }
+
+    private fun textC(t: String, cx: Float, y: Float, px: Float, r: Float, g: Float, b: Float) =
+        textL(t, cx - textWidth(t, px) / 2f, y, px, r, g, b)
+
+    private fun textR(t: String, rx: Float, y: Float, px: Float, r: Float, g: Float, b: Float) =
+        textL(t, rx - textWidth(t, px), y, px, r, g, b)
+
+    private fun coinIcon(cx: Float, cy: Float, radius: Float) {
+        val segs = 16
+        for (i in 0 until segs) {
+            val a0 = (2.0 * PI * i / segs).toFloat()
+            val a1 = (2.0 * PI * (i + 1) / segs).toFloat()
+            for (pass in 0..1) {
+                val rr = if (pass == 0) radius else radius * 0.6f
+                val cr = if (pass == 0) 1f else 1f
+                val cg = if (pass == 0) 0.78f else 0.93f
+                val cb = if (pass == 0) 0.1f else 0.45f
+                ensureRoom(3)
+                gfx.color(cr, cg, cb, 1f); gfx.vertex(cx, cy, 0f)
+                gfx.color(cr, cg, cb, 1f); gfx.vertex(cx + cos(a0) * rr, cy + sin(a0) * rr, 0f)
+                gfx.color(cr, cg, cb, 1f); gfx.vertex(cx + cos(a1) * rr, cy + sin(a1) * rr, 0f)
+                vertexCount += 3
+            }
+        }
+    }
+
+    private fun digits(n: Int, count: Int) = n.coerceAtLeast(0).toString().padStart(count, '0')
 
     private fun drawHud() {
         val w = Gdx.graphics.width.toFloat()
         val h = Gdx.graphics.height.toFloat()
-        batch.projectionMatrix.setToOrtho2D(0f, 0f, w, h)
-        batch.begin()
+        val px = w / 150f
+        hudMatrix.setToOrtho2D(0f, 0f, w, h)
+        activeMatrix = hudMatrix
+        Gdx.gl.glEnable(GL20.GL_BLEND)
+        Gdx.gl.glBlendFunc(GL20.GL_SRC_ALPHA, GL20.GL_ONE_MINUS_SRC_ALPHA)
+        gfx.begin(hudMatrix, GL20.GL_TRIANGLES)
+        vertexCount = 0
+
+        val blink = ((animTime * 2f).toInt() and 1) == 0
+        val margin = w * 0.05f
+        val top = h - h * 0.035f
 
         if (phase == Phase.PLAYING) {
-            font.setColor(1f, 1f, 1f, 1f)
-            font.data.setScale(h / 380f)
-            font.draw(batch, "${world.score}", 0f, h - h * 0.05f, w, Align.center, false)
-            font.data.setScale(h / 700f)
-            font.setColor(0.8f, 0.87f, 0.9f, 1f)
-            font.draw(batch, "${(world.speed * 3.6f).toInt()} km/h   ${world.s.toInt()} m", 0f, h - h * 0.12f, w, Align.center, false)
-            font.data.setScale(h / 520f)
+            // Oben links: Punktestand, oben rechts: Rekord
+            textL("SCORE", margin, top - 7f * px, px * 0.9f, 0.2f, 0.9f, 1f)
+            textL(digits(world.score, 6), margin, top - 7f * px - 11f * px, px * 1.6f, 1f, 0.9f, 0.2f)
+            textR("HI", w - margin, top - 7f * px, px * 0.9f, 1f, 0.3f, 0.6f)
+            textR(digits(max(highScore, world.score), 6), w - margin, top - 7f * px - 11f * px, px * 1.6f, 1f, 0.45f, 0.7f)
+            // Coins
+            coinIcon(margin + px * 3f, top - 7f * px - 26f * px, px * 3f)
+            textL("X " + world.coinCount, margin + px * 9f, top - 7f * px - 29.5f * px, px * 1.3f, 1f, 0.85f, 0.2f)
+            // Tempo unten rechts
+            textR("${(world.speed * 3.6f).toInt()} KM/H", w - margin, h * 0.03f, px * 0.9f, 0.7f, 0.8f, 0.9f)
         } else {
-            val title: String
-            val body: String
+            // Abdunkeln, dann Titel und Texte wie auf einem Spielautomaten
+            q2(0f, 0f, w, h, 0f, 0f, 0.04f, 0.62f)
+            val palette = arrayOf(
+                floatArrayOf(1f, 0.9f, 0.2f), floatArrayOf(0.2f, 0.9f, 1f),
+                floatArrayOf(1f, 0.3f, 0.7f), floatArrayOf(0.5f, 1f, 0.4f),
+            )
+            fun cycled(t: String, y: Float, size: Float) {
+                var x = w / 2f - textWidth(t, size) / 2f
+                val shift = (animTime * 5f).toInt()
+                for ((i, ch) in t.withIndex()) {
+                    val c = palette[(i + shift) % palette.size]
+                    textL(ch.toString(), x, y, size, c[0], c[1], c[2])
+                    x += 6f * size
+                }
+            }
             when (phase) {
                 Phase.READY -> {
-                    title = "Tilt Runner"
-                    body = "Rekord: $highScore\n\nTippen zum Starten.\nHalte das Handy so, wie du spielen willst:\n" +
-                        "Diese Haltung ist \"geradeaus\"."
+                    cycled("TILT", h * 0.72f, px * 4.2f)
+                    cycled("RUNNER", h * 0.72f - 38f * px, px * 4.2f)
+                    textC("REKORD " + digits(highScore, 6), w / 2f, h * 0.50f, px * 1.2f, 1f, 0.45f, 0.7f)
+                    if (blink) textC("TIPPEN ZUM START", w / 2f, h * 0.40f, px * 1.2f, 1f, 0.9f, 0.2f)
+                    textC("HALTE DAS HANDY SO,", w / 2f, h * 0.30f, px * 0.9f, 0.7f, 0.8f, 0.9f)
+                    textC("WIE DU SPIELEN WILLST", w / 2f, h * 0.30f - 11f * px, px * 0.9f, 0.7f, 0.8f, 0.9f)
                 }
                 Phase.COUNTDOWN -> {
                     val left = (COUNTDOWN_SECONDS - phaseTime).coerceAtLeast(0f)
-                    title = "${floor(left).toInt() + 1}"
-                    body = "Haltung einnehmen ..."
+                    textC((floor(left).toInt() + 1).toString(), w / 2f, h * 0.55f, px * 9f, 1f, 0.9f, 0.2f)
+                    textC("HALTUNG EINNEHMEN", w / 2f, h * 0.40f, px * 1.1f, 0.2f, 0.9f, 1f)
                 }
                 else -> {
-                    title = if (world.crashed) "Aufprall!" else "Game Over"
-                    body = "${world.score} Punkte  (${world.s.toInt()} m)\n" +
-                        (if (newRecord) "Neuer Rekord!" else "Rekord: $highScore") + "\n\nTippen für neuen Versuch."
+                    textC("GAME OVER", w / 2f, h * 0.72f, px * 3.4f, 1f, 0.25f, 0.3f)
+                    if (world.crashed) textC("AUFPRALL!", w / 2f, h * 0.64f, px * 1.4f, 1f, 0.55f, 0.1f)
+                    textC("SCORE " + digits(world.score, 6), w / 2f, h * 0.54f, px * 1.5f, 1f, 0.9f, 0.2f)
+                    textC("COINS " + world.coinCount + "   " + world.s.toInt() + " M", w / 2f, h * 0.47f, px * 1.1f, 0.2f, 0.9f, 1f)
+                    if (newRecord) {
+                        if (blink) textC("NEUER REKORD!", w / 2f, h * 0.39f, px * 1.6f, 1f, 0.45f, 0.7f)
+                    } else {
+                        textC("REKORD " + digits(highScore, 6), w / 2f, h * 0.39f, px * 1.1f, 1f, 0.45f, 0.7f)
+                    }
+                    if (blink) textC("TIPPEN FUER NEUEN VERSUCH", w / 2f, h * 0.28f, px * 0.8f, 0.7f, 0.8f, 0.9f)
                 }
             }
-            font.setColor(1f, 1f, 1f, 1f)
-            font.data.setScale(h / 260f)
-            font.draw(batch, title, 0f, h * 0.7f, w, Align.center, false)
-            font.data.setScale(h / 650f)
-            font.setColor(0.8f, 0.87f, 0.9f, 1f)
-            font.draw(batch, body, w * 0.08f, h * 0.58f, w * 0.84f, Align.center, true)
-            font.data.setScale(h / 520f)
         }
-        batch.end()
+
+        // Scanlines wie bei einem Röhrenmonitor
+        var yy = 0f
+        while (yy < h) {
+            q2(0f, yy, w, yy + 1.6f, 0f, 0f, 0f, 0.16f)
+            yy += 4f
+        }
+
+        gfx.end()
+        Gdx.gl.glDisable(GL20.GL_BLEND)
     }
 
     override fun dispose() {
         gfx.dispose()
-        batch.dispose()
-        font.dispose()
     }
 
     private companion object {
@@ -709,6 +900,7 @@ class TiltRunnerGame(
         const val RIM_W = 0.14f
         const val RIM_H = 0.22f
         const val BALL_R = GameWorld.BALL_RADIUS
+        const val COIN_R = 0.32f
 
         const val SPHERE_STACKS = 14
         const val SPHERE_SLICES = 28

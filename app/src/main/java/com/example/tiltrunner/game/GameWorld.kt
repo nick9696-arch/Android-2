@@ -12,7 +12,8 @@ data class GameInput(val steer: Float = 0f, val throttle: Float = 0f, val jump: 
 /**
  * Reine Spiellogik ohne Android- und libGDX-Abhängigkeiten.
  * Die Kugel bewegt sich entlang der Strecke: s = Strecke, u = seitlicher Abstand von der Mitte
- * (positiv = rechts), y = Höhe relativ zur oberen Bahn (0 = auf der oberen Bahn, negativ = tiefer).
+ * (positiv = rechts), y = absolute Höhe relativ zur Streckenmittellinie. Bahnen haben einen Höhenversatz,
+ * der nach jedem Doppeldecker-Abschnitt eine Stufe tiefer liegt (siehe Track.mainOffsetAt).
  */
 class GameWorld(random: Random = Random.Default) {
 
@@ -28,6 +29,9 @@ class GameWorld(random: Random = Random.Default) {
     var rollAngle = 0f; private set
     var points = 0f; private set
 
+    /** Eingesammelte Coins. */
+    var coinCount = 0; private set
+
     /** Spielzeit in Sekunden (die Pendel schwingen danach). */
     var time = 0f; private set
 
@@ -37,7 +41,7 @@ class GameWorld(random: Random = Random.Default) {
     /** true, wenn die Kugel auf einer Bahn rollt (nicht springt oder fällt). */
     var grounded = true; private set
 
-    /** Höhe der Bahn, auf der die Kugel zuletzt stand (0 = obere Bahn). */
+    /** Höhe der Bahn, auf der die Kugel zuletzt stand. */
     var groundLevel = 0f; private set
 
     /** Höhe der nächsten Bahn direkt unter der Kugel, oder NaN, wenn dort nichts mehr ist. */
@@ -48,6 +52,7 @@ class GameWorld(random: Random = Random.Default) {
 
     private var vh = 0f
     private var lockedSpeed = 0f // Tempo, das während eines Sprungs gehalten wird (0 = nicht gesperrt)
+    private var jumpBuffer = 0f // merkt sich einen Sprungwunsch kurz, falls er einen Moment zu früh kommt
     private var gravity = FALL_GRAVITY
     private val f = Frame()
 
@@ -87,7 +92,10 @@ class GameWorld(random: Random = Random.Default) {
         vu += a * d
         u += vu * d
 
-        if (input.jump && grounded && jumpAllowed()) {
+        // Sprung: Der Wunsch wird kurz gemerkt, damit ein etwas zu früher Tipp oder Ruck nicht verloren geht
+        jumpBuffer = if (input.jump) JUMP_BUFFER else max(0f, jumpBuffer - d)
+        if (jumpBuffer > 0f && grounded && jumpAllowed()) {
+            jumpBuffer = 0f
             // Sprungweite ist unabhängig vom Tempo, damit Lücken immer gleich überspringbar sind
             val airTime = JUMP_DISTANCE / max(speed, MIN_SPEED)
             vh = 4f * JUMP_HEIGHT / airTime
@@ -103,8 +111,8 @@ class GameWorld(random: Random = Random.Default) {
         y += vh * d
         if (vh <= 0f) {
             var best = Float.NaN
-            if (track.isSolid(s, u)) best = considerSupport(best, 0f, prevY)
-            if (track.lowerSolid(s, u)) best = considerSupport(best, -track.depthAt(s), prevY)
+            if (track.isSolid(s, u)) best = considerSupport(best, track.mainOffsetAt(s), prevY)
+            if (track.lowerSolid(s, u)) best = considerSupport(best, track.lowerOffsetAt(s), prevY)
             if (!best.isNaN()) {
                 y = best
                 vh = 0f
@@ -121,9 +129,10 @@ class GameWorld(random: Random = Random.Default) {
 
         updateSupportBelow()
         checkObstacles()
+        collectCoins()
 
         // Ganz ins Leere gefallen: unter alle Bahnen
-        val lowest = -track.depthAt(s)
+        val lowest = track.lowestAt(s)
         deathProgress = ((lowest - y) / -FALL_DEATH_DEPTH).coerceIn(0f, 1f)
         if (y < lowest + FALL_DEATH_DEPTH) gameOver = true
 
@@ -137,20 +146,21 @@ class GameWorld(random: Random = Random.Default) {
         return if (best.isNaN() || level > best) level else best
     }
 
-    /** Kollision mit Hindernissen auf der oberen Bahn. */
+    /** Kollision mit Hindernissen auf der Hauptbahn. */
     private fun checkObstacles() {
-        if (groundLevel < -0.5f) return // unten gibt es keine Hindernisse
+        if (track.isOnLower(s, groundLevel)) return // unten gibt es keine Hindernisse
         for (o in track.obstacles) {
             if (abs(o.s - s) > 1.2f) continue
+            val rel = y - track.mainOffsetAt(o.s) // Höhe über der Bahn des Hindernisses
             val hit = when (o.kind) {
                 ObstacleKind.BLOCK, ObstacleKind.BAR ->
                     abs(o.s - s) < o.halfLen + BALL_RADIUS * 0.5f &&
                         abs(o.u - u) < o.halfW + BALL_RADIUS * 0.8f &&
-                        y < o.height - 0.02f
+                        rel < o.height - 0.02f && rel > -1f
                 ObstacleKind.PENDULUM -> {
                     val pu = o.pendulumU(time)
                     abs(o.s - s) < Obstacle.PENDULUM_RADIUS &&
-                        hypot(u - pu, y + BALL_RADIUS - Obstacle.PENDULUM_HEIGHT) < Obstacle.PENDULUM_RADIUS + BALL_RADIUS
+                        hypot(u - pu, rel + BALL_RADIUS - Obstacle.PENDULUM_HEIGHT) < Obstacle.PENDULUM_RADIUS + BALL_RADIUS
                 }
             }
             if (hit) {
@@ -161,11 +171,29 @@ class GameWorld(random: Random = Random.Default) {
         }
     }
 
+    private fun collectCoins() {
+        for (c in track.coins) {
+            if (c.taken || abs(c.s - s) > 1.2f) continue
+            val surface = if (c.layer == 0) track.mainOffsetAt(c.s) else track.lowerOffsetAt(c.s)
+            val dy = surface + c.h - (y + BALL_RADIUS)
+            val ds = c.s - s
+            val du = c.u - u
+            if (ds * ds + du * du + dy * dy < COIN_PICKUP_RADIUS * COIN_PICKUP_RADIUS) {
+                c.taken = true
+                coinCount++
+                points += COIN_POINTS
+            }
+        }
+    }
+
     private fun updateSupportBelow() {
         var best = Float.NaN
-        if (track.isSolid(s, u) && 0f <= y + 0.05f) best = 0f
+        if (track.isSolid(s, u)) {
+            val lvl = track.mainOffsetAt(s)
+            if (lvl <= y + 0.05f) best = lvl
+        }
         if (track.lowerSolid(s, u)) {
-            val lvl = -track.depthAt(s)
+            val lvl = track.lowerOffsetAt(s)
             if (lvl <= y + 0.05f && (best.isNaN() || lvl > best)) best = lvl
         }
         supportBelow = best
@@ -174,7 +202,7 @@ class GameWorld(random: Random = Random.Default) {
     /** Springen geht nur kurz vor einer komplett unterbrochenen Bahn, nicht bei Teil-Lücken oder Abzweigungen. */
     private fun jumpAllowed(): Boolean {
         val range = max(JUMP_ALLOW_RANGE, speed * 0.7f)
-        if (groundLevel < -0.5f) return track.lowGaps.any { it.full && it.s1 > s && it.s0 - s <= range }
+        if (track.isOnLower(s, groundLevel)) return track.lowGaps.any { it.full && it.s1 > s && it.s0 - s <= range }
         return track.gaps.any { it.full && it.s1 > s && it.s0 - s <= range } ||
             track.obstacles.any { it.kind == ObstacleKind.BAR && it.s + 0.5f > s && it.s - s <= range }
     }
@@ -187,11 +215,14 @@ class GameWorld(random: Random = Random.Default) {
         const val STEER_ACCEL = 28f
         const val LATERAL_DAMPING = 5.5f
         const val JUMP_ALLOW_RANGE = 14f
+        const val JUMP_BUFFER = 0.3f
         const val JUMP_DISTANCE = 9f
         const val JUMP_HEIGHT = 1.1f
         const val FALL_GRAVITY = 25f
         const val FALL_DEATH_DEPTH = -6f
         const val STEP = 0.35f
         const val BALL_RADIUS = 0.22f
+        const val COIN_PICKUP_RADIUS = 0.8f
+        const val COIN_POINTS = 50
     }
 }
