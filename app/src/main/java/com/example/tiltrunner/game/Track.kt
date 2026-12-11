@@ -1,5 +1,6 @@
 package com.example.tiltrunner.game
 
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -293,7 +294,7 @@ class Track(private val random: Random) {
 
     /** true, wenn (s, u) innerhalb der Bahnbreite liegt (Lücken nicht berücksichtigt). */
     fun withinEdges(s: Float, u: Float): Boolean =
-        if (zoneAt(s, ZoneKind.TUNNEL) != null) abs(u) <= TUNNEL_LIMIT else u >= uMinAt(s) && u <= uMaxAt(s)
+        if (zoneAt(s, ZoneKind.TUNNEL) != null) true else u >= uMinAt(s) && u <= uMaxAt(s)
 
     /** Höhe der Sprungschanze über der Bahn an (s, u). */
     fun rampHeightAt(s: Float, u: Float): Float {
@@ -327,10 +328,18 @@ class Track(private val random: Random) {
             ZoneKind.TUNNEL -> {
                 val s1 = s0 + 90f
                 zones += Zone(ZoneKind.TUNNEL, s0, s1)
-                // Coins in einer Spirale an den Wänden
+                // Coins an den Wänden: mal hin und her, mal als Korkenzieher einmal ganz herum über die Decke
+                val corkscrew = random.nextBoolean()
+                val half = PI.toFloat() * TUNNEL_RADIUS
                 var cs = s0 + 6f
-                while (cs < s1 - 6f) {
-                    coins += Coin(cs, 3.0f * sin((cs - s0) * 0.08f), 0, 0.45f)
+                while (cs < s1 - 14f) {
+                    val u = if (corkscrew) {
+                        val raw = TUNNEL_RADIUS * 2f * PI.toFloat() * (cs - s0 - 6f) / 70f
+                        ((raw + half) % (2f * half)) - half
+                    } else {
+                        3.0f * sin((cs - s0) * 0.08f)
+                    }
+                    coins += Coin(cs, u, 0, 0.45f)
                     cs += 2.2f
                 }
             }
@@ -516,8 +525,8 @@ class Track(private val random: Random) {
 
     /** true, wenn an der Stelle (s, u) Boden ist (innerhalb der Breite und nicht in einer Lücke). */
     fun isSolid(s: Float, u: Float): Boolean {
-        // In der Röhre trägt auch die Wand
-        if (zoneAt(s, ZoneKind.TUNNEL) != null) return abs(u) <= TUNNEL_LIMIT
+        // In der Röhre trägt die Wand rundherum, auch die Decke
+        if (zoneAt(s, ZoneKind.TUNNEL) != null) return true
         if (u < uMinAt(s) || u > uMaxAt(s)) return false
         for (g in gaps) {
             if (s >= g.s0 && s <= g.s1 && u >= g.u0 && u <= g.u1) return false
@@ -617,7 +626,7 @@ class Track(private val random: Random) {
                     val length = 80f + random.nextFloat() * 80f
                     normalPiece(length, 0f, -0.07f + random.nextFloat() * 0.12f, 1f, d)
                     // Oft läuft neben der Bahn eine tiefere Seitenbahn mit: runterrollen oder wieder hochspringen
-                    if (pieceCount - lastForkPiece >= 3 && random.nextFloat() < 0.6f) addSideLane(start, length)
+                    if (pieceCount - lastForkPiece >= 3 && random.nextFloat() < 0.85f) addSideLane(start, length)
                 }
             }
             else -> {
@@ -895,13 +904,12 @@ class Track(private val random: Random) {
         const val SIDE_WIDTH = 2.4f
         const val SIDE_COIN_SPACING = 1.8f
         const val TUNNEL_RADIUS = 2.4f
-        const val TUNNEL_LIMIT = 5.3f // seitliche Reichweite in der Röhre (etwa 125 Grad die Wand hinauf)
         const val RAMP_LENGTH = 8f
         const val RAMP_HEIGHT = 1.0f
         const val RAMP_LAUNCH = 9f
         const val RAMP_GRAVITY = 16f
-        const val TILT_SLOPE = 0.6f
-        const val TILT_PERIOD = 3.2f
+        const val TILT_SLOPE = 0.85f
+        const val TILT_PERIOD = 2.6f
         const val BOOST_LENGTH = 5f
         const val LIFE_SHARE = 0.08f
         const val HOP_TILT = 0.3f // so weit muss man neigen, damit ein Spursprung zur Seite geht

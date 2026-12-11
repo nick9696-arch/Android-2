@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -39,6 +40,7 @@ fun MenuScreen(onStart: () -> Unit) {
     val context = LocalContext.current
     val settings = remember { Settings(context) }
     var highScore by remember { mutableIntStateOf(settings.highScore) }
+    var soundOn by remember { mutableStateOf(settings.soundOn) }
 
     // Rekord aktualisieren, wenn man aus dem Spiel zurückkommt
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -59,9 +61,9 @@ fun MenuScreen(onStart: () -> Unit) {
         Text("RUNNER", color = Pink, fontSize = 52.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Black)
         Text("REKORD " + highScore.toString().padStart(6, '0'), color = Neon, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
         Text(
-            "NEIGEN: LENKEN\nGRUNDTEMPO 110 KM/H, NACH VORN NEIGEN: SCHNELLER\n(ZURUECKNEIGEN BREMST NICHT UNTER 110)\n" +
+            "NEIGEN: LENKEN\nGRUNDTEMPO 110 KM/H (ALLE 5000 M +5), NACH VORN\nNEIGEN: SCHNELLER BIS 180 KM/H\n" +
                 "KLEINER RUCK NACH OBEN ODER TIPPEN: SPRINGEN\n(NUR VOR LUECKEN ODER BARRIEREN UEBER DIE GANZE BAHN)\n\n" +
-                "BLOECKE UMFAEHRST DU, PENDELN WEICHST DU AUS.\nFALL AUF DIE UNTERE BAHN: SIE LAEUFT WEITER.\nSAMMLE COINS FUER EXTRA PUNKTE.",
+                "BLOECKE UMFAEHRST DU, PENDELN WEICHST DU AUS.\nFALL AUF DIE UNTERE BAHN: SIE LAEUFT WEITER.\n1000 COINS = 1 LEBEN.",
             color = Dim,
             fontSize = 12.sp,
             fontFamily = FontFamily.Monospace,
@@ -72,6 +74,16 @@ fun MenuScreen(onStart: () -> Unit) {
             modifier = Modifier.border(2.dp, Pink),
         ) {
             Text("START", fontSize = 22.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Black)
+        }
+        Button(
+            onClick = {
+                soundOn = !soundOn
+                settings.soundOn = soundOn
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = ArcadeBg, contentColor = if (soundOn) Neon else Dim),
+            modifier = Modifier.border(2.dp, if (soundOn) Neon else Dim),
+        ) {
+            Text(if (soundOn) "TON: AN" else "TON: AUS", fontSize = 16.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
         }
     }
 }

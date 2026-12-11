@@ -792,12 +792,56 @@ class GameWorldTest {
     }
 
     @Test
+    fun tunnelLetsYouDriveOnTheCeiling() {
+        val (w, z) = worldWithZone(ZoneKind.TUNNEL) ?: throw AssertionError("Kein Tunnel")
+        assertTrue(driveTo(w, z.s0 + 5f))
+        val ceiling = Math.PI.toFloat() * Track.TUNNEL_RADIUS
+        var maxAbs = 0f
+        while (w.s < z.s0 + 40f && !w.gameOver) {
+            w.update(1f / 60f, GameInput(throttle = -1f, steer = 1f))
+            maxAbs = maxOf(maxAbs, kotlin.math.abs(w.u))
+        }
+        assertFalse(w.gameOver)
+        assertTrue("Decke nicht erreicht (max |u|=$maxAbs, Decke bei $ceiling)", maxAbs > ceiling * 0.9f)
+    }
+
+    @Test
+    fun minimumSpeedRisesEvery5000mAndEverythingStaysBelow180() {
+        val w = GameWorld(Random(1))
+        assertTrue(kotlin.math.abs(w.minSpeed * 3.6f - 110f) < 0.01f)
+        // Mindesttempo über die Strecke (ohne zu fahren: nur die Formel)
+        val f = GameWorld::class.java.getDeclaredField("s").apply { isAccessible = true }
+        f.setFloat(w, 5000f); assertTrue(kotlin.math.abs(w.minSpeed * 3.6f - 115f) < 0.01f)
+        f.setFloat(w, 14999f); assertTrue(kotlin.math.abs(w.minSpeed * 3.6f - 120f) < 0.01f)
+        f.setFloat(w, 1e6f); assertTrue(kotlin.math.abs(w.minSpeed * 3.6f - 180f) < 0.01f)
+        // Vollgas mit Turbo und Boost: nie über 180
+        val v = GameWorld(Random(2))
+        var t = 0f
+        while (t < 30f && !v.gameOver) {
+            if (v.turboTime <= 0f) v.activatePower(PowerKind.TURBO)
+            v.update(1f / 60f, pilot(v, throttle = 1f)); t += 1f / 60f
+            assertTrue("zu schnell: ${v.speed * 3.6f}", v.speed * 3.6f <= 180.01f)
+        }
+    }
+
+    @Test
+    fun coinsResetAfterEveryCrash() {
+        val w = GameWorld(Random(3))
+        var t = 0f
+        while (w.coinCount < 5 && t < 60f) { w.update(1f / 60f, pilot(w)); t += 1f / 60f }
+        assertTrue(w.coinCount >= 5)
+        while (!w.gameOver && t < 200f) { w.update(1f / 60f, GameInput()); t += 1f / 60f }
+        w.revive()
+        assertTrue(w.coinCount == 0)
+    }
+
+    @Test
     fun tunnelWallsCarryTheBall() {
         val (w, z) = worldWithZone(ZoneKind.TUNNEL) ?: throw AssertionError("Kein Tunnel")
         assertTrue(driveTo(w, z.s0 + 5f))
         // Voll nach rechts lenken: man fährt die Wand hoch, fällt aber nicht hinaus
         var maxU = 0f
-        while (w.s < z.s0 + 45f && !w.gameOver) {
+        while (w.s < z.s0 + 45f && !w.gameOver && maxU < 3f) {
             w.update(1f / 60f, GameInput(throttle = -1f, steer = 1f))
             maxU = maxOf(maxU, w.u)
         }

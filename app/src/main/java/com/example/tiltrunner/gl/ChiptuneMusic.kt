@@ -52,46 +52,51 @@ class ChiptuneMusic {
     private val voiceStart = LongArray(MAX_VOICES)
     private val voiceParam = FloatArray(MAX_VOICES)
 
+    /** Effekte nur anmelden, wenn der Ton läuft (sonst würde die Warteschlange endlos wachsen). */
+    private fun request(r: FloatArray) {
+        if (running) requests.add(r)
+    }
+
     fun setMood(m: MusicMood) {
         mood = m
     }
 
     /** Münzton; combo (0..7) hebt die Tonhöhe um Halbtöne, wenn mehrere Coins schnell nacheinander kommen. */
     fun playCoin(combo: Int) {
-        requests.add(floatArrayOf(KIND_COIN, 2.0.pow(combo.coerceIn(0, 7) / 12.0).toFloat()))
+        request(floatArrayOf(KIND_COIN, 2.0.pow(combo.coerceIn(0, 7) / 12.0).toFloat()))
     }
 
     fun playDeath() {
-        requests.add(floatArrayOf(KIND_DEATH, 1f))
+        request(floatArrayOf(KIND_DEATH, 1f))
     }
 
     /** Neues Leben: kurze, helle Fanfare. */
     fun playLife() {
-        requests.add(floatArrayOf(KIND_LIFE, 1f))
+        request(floatArrayOf(KIND_LIFE, 1f))
     }
 
     fun playGo() {
-        requests.add(floatArrayOf(KIND_GO, 1f))
+        request(floatArrayOf(KIND_GO, 1f))
     }
 
     /** Bonus eingesammelt: schneller, heller Lauf nach oben. */
     fun playPower() {
-        requests.add(floatArrayOf(KIND_POWER, 1f))
+        request(floatArrayOf(KIND_POWER, 1f))
     }
 
     /** Schild bricht bzw. Hindernis zerschmettert: kurzes Krachen. */
     fun playShieldBreak() {
-        requests.add(floatArrayOf(KIND_SHIELD, 1f))
+        request(floatArrayOf(KIND_SHIELD, 1f))
     }
 
     /** Beschleunigungsstreifen: Rauschen, das nach oben zieht. */
     fun playBoost() {
-        requests.add(floatArrayOf(KIND_BOOST, 1f))
+        request(floatArrayOf(KIND_BOOST, 1f))
     }
 
     /** Abheben von der Schanze: steigender Ton. */
     fun playLaunch() {
-        requests.add(floatArrayOf(KIND_LAUNCH, 1f))
+        request(floatArrayOf(KIND_LAUNCH, 1f))
     }
 
     fun start() {
@@ -278,7 +283,8 @@ class ChiptuneMusic {
                     val first = age < 0.065f
                     val f = (if (first) 987.77f else 1318.51f) * p
                     val env = if (first) 1f else exp(-(age - 0.065f) * 9f)
-                    out += (pulse(f * age, 0.5f) * 0.20f + sin(2f * PI.toFloat() * f * 2f * age) * 0.07f) * env * attack
+                    // leise, damit es bei vielen Coins nicht nervt
+                    out += (pulse(f * age, 0.5f) * 0.065f + sin(2f * PI.toFloat() * f * 2f * age) * 0.03f) * env * attack
                 }
                 KIND_DEATH.toInt() -> {
                     // Absturz: fallender Ton, dumpfer Schlag und Rauschen
