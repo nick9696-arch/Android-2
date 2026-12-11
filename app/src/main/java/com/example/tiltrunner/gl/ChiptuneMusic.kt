@@ -284,15 +284,16 @@ class ChiptuneMusic {
                     val f = (if (first) 987.77f else 1318.51f) * p
                     val env = if (first) 1f else exp(-(age - 0.065f) * 9f)
                     // leise, damit es bei vielen Coins nicht nervt
-                    out += (pulse(f * age, 0.5f) * 0.065f + sin(2f * PI.toFloat() * f * 2f * age) * 0.03f) * env * attack
+                    out += (pulse(f * age, 0.5f) * 0.025f + sin(2f * PI.toFloat() * f * 2f * age) * 0.015f) * env * attack
                 }
                 KIND_DEATH.toInt() -> {
                     // Absturz: fallender Ton, dumpfer Schlag und Rauschen
                     if (age > 1.4f) { voiceKind[i] = 0; continue }
                     val cycles = 440f * (1f - exp(-3f * age)) / 3f
-                    out += square(cycles) * 0.20f * (1f - age / 1.4f) +
-                        sin(2f * PI.toFloat() * 60f * age) * exp(-age * 4f) * 0.50f +
-                        noise * exp(-age * 7f) * 0.40f
+                    // gedämpft, damit der Absturz nicht erschreckt
+                    out += square(cycles) * 0.06f * (1f - age / 1.4f) +
+                        sin(2f * PI.toFloat() * 60f * age) * exp(-age * 4f) * 0.18f +
+                        noise * exp(-age * 7f) * 0.10f
                 }
                 KIND_GO.toInt() -> {
                     // Start-Fanfare: kurzer aufsteigender Lauf

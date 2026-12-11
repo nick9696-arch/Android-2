@@ -293,7 +293,7 @@ class TiltRunnerGame(
         }
         // Die Musik wird dichter, je schneller die Kugel ist
         music.intensity = if (phase == Phase.PLAYING) {
-            ((world.speed - world.minSpeed) / (GameWorld.MAX_SPEED - world.minSpeed).coerceAtLeast(0.1f)).coerceIn(0f, 1f)
+            ((world.speed - GameWorld.MIN_SPEED) / (GameWorld.MAX_SPEED - GameWorld.MIN_SPEED)).coerceIn(0f, 1f)
         } else {
             0f
         }
@@ -390,7 +390,7 @@ class TiltRunnerGame(
         // Diagonalbahnen) fast ganz, sonst wäre die Kugel am Bildrand.
         val inTube = t.zoneAt(world.s, ZoneKind.TUNNEL) != null
         val au = abs(u)
-        val wantU = if (inTube) Track.TUNNEL_RADIUS * sin(u / Track.TUNNEL_RADIUS) * 0.5f else if (au <= CAM_FOLLOW_FROM) u * 0.5f else
+        val wantU = if (inTube || au <= CAM_FOLLOW_FROM) u * 0.5f else
             (if (u > 0f) 1f else -1f) * (CAM_FOLLOW_FROM * 0.5f + (au - CAM_FOLLOW_FROM) * 0.85f)
         camU += (wantU - camU) * min(1f, dt * 5f)
         val baseX = ballFrame.x + ballFrame.rightX * camU
@@ -1893,9 +1893,6 @@ class TiltRunnerGame(
             q2(w / 2f - 7f * px, pbY - 7f * px, w / 2f + 7f * px, pbY + 7f * px, 0.1f, 0.12f, 0.25f, 0.55f)
             q2(w / 2f - 3.5f * px, pbY - 4.5f * px, w / 2f - 1f * px, pbY + 4.5f * px, 0.2f, 0.9f, 1f, 1f)
             q2(w / 2f + 1f * px, pbY - 4.5f * px, w / 2f + 3.5f * px, pbY + 4.5f * px, 0.2f, 0.9f, 1f, 1f)
-            // Mindesttempo, sobald es über 110 gestiegen ist
-            val minKmh = (world.minSpeed * 3.6f + 0.5f).toInt()
-            if (minKmh > 110) textR("MIN $minKmh", w - margin, h * 0.03f + 9f * px, px * 0.75f, 1f, 0.45f, 0.6f)
             // Tempo unten rechts
             textR("${(world.speed * 3.6f).toInt()} KM/H", w - margin, h * 0.03f, px * 0.9f, 0.7f, 0.8f, 0.9f)
         } else {

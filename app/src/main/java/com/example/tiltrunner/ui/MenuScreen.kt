@@ -61,7 +61,7 @@ fun MenuScreen(onStart: () -> Unit) {
         Text("RUNNER", color = Pink, fontSize = 52.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Black)
         Text("REKORD " + highScore.toString().padStart(6, '0'), color = Neon, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
         Text(
-            "NEIGEN: LENKEN\nGRUNDTEMPO 110 KM/H (ALLE 5000 M +5), NACH VORN\nNEIGEN: SCHNELLER BIS 180 KM/H\n" +
+            "NEIGEN: LENKEN\nTEMPO STEIGT VON SELBST: START 110 KM/H,\nJE 5000 M +5 KM/H, HOECHSTENS 180 KM/H\n" +
                 "KLEINER RUCK NACH OBEN ODER TIPPEN: SPRINGEN\n(NUR VOR LUECKEN ODER BARRIEREN UEBER DIE GANZE BAHN)\n\n" +
                 "BLOECKE UMFAEHRST DU, PENDELN WEICHST DU AUS.\nFALL AUF DIE UNTERE BAHN: SIE LAEUFT WEITER.\n1000 COINS = 1 LEBEN.",
             color = Dim,

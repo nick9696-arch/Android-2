@@ -275,8 +275,8 @@ class GameWorldTest {
         // Nach der Landung geht es wieder
         while (!w.grounded && !w.gameOver) w.update(1f / 60f, GameInput(throttle = -1f))
         assertFalse(w.gameOver)
-        repeat(60) { w.update(1f / 60f, pilot(w, throttle = -1f)) }
-        assertTrue(w.speed < jumpSpeed)
+        repeat(120) { w.update(1f / 60f, pilot(w, throttle = -1f)) }
+        assertTrue(kotlin.math.abs(w.speed - w.minSpeed) < 0.1f)
     }
 
     @Test
@@ -284,13 +284,6 @@ class GameWorldTest {
         val w = GameWorld(Random(1))
         run(w, 20f) { GameInput(steer = 1f) }
         assertTrue(w.gameOver)
-    }
-
-    @Test
-    fun tiltingForwardIsFasterThanBackward() {
-        val fast = GameWorld(Random(1)).also { run(it, 2f) { _ -> GameInput(throttle = 1f) } }
-        val slow = GameWorld(Random(1)).also { run(it, 2f) { _ -> GameInput(throttle = -1f) } }
-        assertTrue(fast.speed > slow.speed)
     }
 
     @Test
@@ -427,13 +420,12 @@ class GameWorldTest {
     }
 
     @Test
-    fun forwardTiltIsTheOnlyWayToAccelerate() {
+    fun tiltingForwardOrBackDoesNotChangeTheSpeed() {
         val base = GameWorld(Random(1)).also { run(it, 3f) { _ -> GameInput(throttle = 0f) } }
         val back = GameWorld(Random(1)).also { run(it, 3f) { _ -> GameInput(throttle = -1f) } }
-        val fast = GameWorld(Random(1)).also { run(it, 3f) { _ -> GameInput(throttle = 0.5f) } }
-        assertTrue(kotlin.math.abs(base.speed - GameWorld.MIN_SPEED) < 0.1f)
-        assertTrue("Zurücklehnen bremst unter das Grundtempo", back.speed >= GameWorld.MIN_SPEED - 0.01f)
-        assertTrue(fast.speed > base.speed + 2f)
+        val fwd = GameWorld(Random(1)).also { run(it, 3f) { _ -> GameInput(throttle = 1f) } }
+        assertTrue(kotlin.math.abs(base.speed - base.minSpeed) < 0.1f)
+        assertTrue(back.speed == base.speed && fwd.speed == base.speed)
     }
 
     @Test
@@ -792,27 +784,14 @@ class GameWorldTest {
     }
 
     @Test
-    fun tunnelLetsYouDriveOnTheCeiling() {
-        val (w, z) = worldWithZone(ZoneKind.TUNNEL) ?: throw AssertionError("Kein Tunnel")
-        assertTrue(driveTo(w, z.s0 + 5f))
-        val ceiling = Math.PI.toFloat() * Track.TUNNEL_RADIUS
-        var maxAbs = 0f
-        while (w.s < z.s0 + 40f && !w.gameOver) {
-            w.update(1f / 60f, GameInput(throttle = -1f, steer = 1f))
-            maxAbs = maxOf(maxAbs, kotlin.math.abs(w.u))
-        }
-        assertFalse(w.gameOver)
-        assertTrue("Decke nicht erreicht (max |u|=$maxAbs, Decke bei $ceiling)", maxAbs > ceiling * 0.9f)
-    }
-
-    @Test
-    fun minimumSpeedRisesEvery5000mAndEverythingStaysBelow180() {
+    fun speedRisesSmoothlyWithDistanceAndStaysBelow180() {
         val w = GameWorld(Random(1))
         assertTrue(kotlin.math.abs(w.minSpeed * 3.6f - 110f) < 0.01f)
         // Mindesttempo über die Strecke (ohne zu fahren: nur die Formel)
         val f = GameWorld::class.java.getDeclaredField("s").apply { isAccessible = true }
+        f.setFloat(w, 2500f); assertTrue(kotlin.math.abs(w.minSpeed * 3.6f - 112.5f) < 0.01f) // gleichmäßig, ohne Stufen
         f.setFloat(w, 5000f); assertTrue(kotlin.math.abs(w.minSpeed * 3.6f - 115f) < 0.01f)
-        f.setFloat(w, 14999f); assertTrue(kotlin.math.abs(w.minSpeed * 3.6f - 120f) < 0.01f)
+        f.setFloat(w, 15000f); assertTrue(kotlin.math.abs(w.minSpeed * 3.6f - 125f) < 0.01f)
         f.setFloat(w, 1e6f); assertTrue(kotlin.math.abs(w.minSpeed * 3.6f - 180f) < 0.01f)
         // Vollgas mit Turbo und Boost: nie über 180
         val v = GameWorld(Random(2))

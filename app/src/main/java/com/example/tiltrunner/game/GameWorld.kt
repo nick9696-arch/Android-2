@@ -1,9 +1,6 @@
 package com.example.tiltrunner.game
 
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -89,10 +86,11 @@ class GameWorld(random: Random = Random.Default) {
 
     val score: Int get() = points.toInt()
 
-    /** Mindesttempo: 110 km/h, alle 5000 m 5 km/h mehr, höchstens bis zum Höchsttempo. */
-    val minSpeed: Float get() = min(MIN_SPEED + MIN_SPEED_STEP * floor(max(0f, s) / MIN_SPEED_EVERY), MAX_SPEED)
-
-    private var wasInTube = false
+    /**
+     * Grundtempo: 110 km/h und dann gleichmäßig schneller, 5 km/h je 5000 m, höchstens 180 km/h.
+     * Die Kugel beschleunigt nur noch von selbst (und kurz durch Boost oder Turbo).
+     */
+    val minSpeed: Float get() = min(MIN_SPEED + MIN_SPEED_STEP * max(0f, s) / MIN_SPEED_EVERY, MAX_SPEED)
 
     fun update(dt: Float, input: GameInput) {
         if (gameOver) return
@@ -107,18 +105,14 @@ class GameWorld(random: Random = Random.Default) {
         boostTime = max(0f, boostTime - d)
         invulnTime = max(0f, invulnTime - d)
 
-        // Tempo: Mindesttempo (110 km/h, alle 5000 m +5), Zurücklehnen bremst nicht darunter. Nach vorn neigen
-        // beschleunigt bis höchstens 180 km/h. Beschleunigt wird zügig, abgebremst (Gas wegnehmen) sanft.
+        // Tempo: läuft von selbst gleichmäßig hoch (siehe minSpeed). Boost und Turbo geben kurz mehr, danach geht es
+        // sanft zurück. Die Vorneigung (input.throttle) spielt keine Rolle mehr.
         time += d
-        val throttle = input.throttle.coerceIn(-1f, 1f)
         val target = when {
             lockedSpeed > 0f -> lockedSpeed
             turboTime > 0f -> max(TURBO_SPEED, minSpeed)
-            else -> {
-                val lo = minSpeed
-                val normal = lo + (MAX_SPEED - lo) * max(0f, throttle)
-                if (boostTime > 0f) max(normal, BOOST_SPEED) else normal
-            }
+            boostTime > 0f -> max(minSpeed, BOOST_SPEED)
+            else -> minSpeed
         }
         val rate = if (target > speed) SPEED_RESPONSE_UP else SPEED_RESPONSE_DOWN
         if (lockedSpeed > 0f) speed = lockedSpeed else speed += (target - speed) * min(1f, d * rate)
@@ -141,40 +135,21 @@ class GameWorld(random: Random = Random.Default) {
         // (Rechtskurve = nach links). Die Schräglage im Rondell mildert das, man muss aber selbst lenken.
         // Ein Spursprung (Abzweigung, Seitenbahn) fliegt auf fester Bahn genau zur Zielspur, ohne Lenken.
         val inTunnel = track.zoneAt(s, ZoneKind.TUNNEL) != null
-        if (inTunnel && grounded) {
-            // Röhre: viel wendiger, damit man die Wand hinauf bis an die Decke und ganz herum fahren kann.
-            // Die Schwerkraft zieht immer zum tiefsten Punkt.
-            val a = input.steer.coerceIn(-1f, 1f) * TUBE_STEER_ACCEL - vu * TUBE_DAMPING -
-                TUBE_GRAVITY * sin(u / Track.TUNNEL_RADIUS)
-            vu += a * d
-        } else if (!(hopping && !grounded)) {
+        if (!(hopping && !grounded)) {
             var a = input.steer.coerceIn(-1f, 1f) * STEER_ACCEL - vu * LATERAL_DAMPING
             // Im Turbo hält die Kugel in Kurven deutlich besser
             a -= f.curvature * speed * speed * (if (inRondell) BANK_RELIEF else 1f) * (if (turboTime > 0f) TURBO_GRIP else 1f)
             // Kippbahn zieht zur tieferen Seite
             if (grounded) a += track.tiltSlopeAt(s, time) * TILT_PULL
+            // In der Röhre zieht die Schwerkraft von der Wand zurück nach unten
+            if (inTunnel) a -= TUBE_GRAVITY * sin(u / Track.TUNNEL_RADIUS)
             vu += a * d
         }
         u += vu * d
-        if (inTunnel) {
-            // Einmal ganz herum: oben treffen sich linke und rechte Wand
-            val half = PI.toFloat() * Track.TUNNEL_RADIUS
-            if (u > half) u -= 2f * half else if (u < -half) u += 2f * half
-        } else if (wasInTube) {
-            // Aus der Röhre heraus: Position an der Wand in seitlichen Abstand und Höhe umrechnen.
-            // Wer oben an der Wand oder an der Decke hinausfährt, fällt auf die Bahn herunter.
-            val th = u / Track.TUNNEL_RADIUS
-            val above = Track.TUNNEL_RADIUS * (1f - cos(th))
-            u = Track.TUNNEL_RADIUS * sin(th)
+        if (inTunnel && abs(u) > Track.TUNNEL_LIMIT) {
+            u = if (u > 0f) Track.TUNNEL_LIMIT else -Track.TUNNEL_LIMIT
             vu = 0f
-            if (above > 0.05f && grounded) {
-                y += above
-                grounded = false
-                vh = 0f
-                fallFrom = Float.NaN
-            }
         }
-        wasInTube = inTunnel
 
         // Sprung: Der Wunsch wird kurz gemerkt, damit ein etwas zu früher Tipp oder Ruck nicht verloren geht
         jumpBuffer = if (input.jump) JUMP_BUFFER else max(0f, jumpBuffer - d)
@@ -296,7 +271,6 @@ class GameWorld(random: Random = Random.Default) {
         jumpBuffer = 0f
         speed = minSpeed
         coinCount = 0 // nach jedem Absturz fängt der Coin-Zähler von vorn an
-        wasInTube = false
         gameOver = false
         crashed = false
         deathProgress = 0f
@@ -419,10 +393,7 @@ class GameWorld(random: Random = Random.Default) {
             if (abs(c.s - s) > 1.2f) continue
             val dy = surface + c.h - (y + BALL_RADIUS)
             val ds = c.s - s
-            var du = c.u - u
-            // In der Röhre über die Decke hinweg den kürzeren Weg nehmen
-            val tube = PI.toFloat() * Track.TUNNEL_RADIUS
-            if (track.zoneAt(c.s, ZoneKind.TUNNEL) != null) { if (du > tube) du -= 2f * tube else if (du < -tube) du += 2f * tube }
+            val du = c.u - u
             // Vom Magneten geholte Coins zählen, sobald sie bei der Kugel sind (Höhe egal, z. B. an der Röhrenwand)
             val dh = if (c.attracted) 0f else dy
             if (ds * ds + du * du + dh * dh < COIN_PICKUP_RADIUS * COIN_PICKUP_RADIUS) {
@@ -473,8 +444,6 @@ class GameWorld(random: Random = Random.Default) {
         const val MAX_SPEED = 180f / 3.6f // Höchsttempo, auch mit Neigung und Boost nicht mehr
         const val MIN_SPEED_STEP = 5f / 3.6f // so viel steigt das Mindesttempo ...
         const val MIN_SPEED_EVERY = 5000f // ... alle so viele Meter
-        const val TUBE_STEER_ACCEL = 95f
-        const val TUBE_DAMPING = 3.2f
         const val SPEED_RESPONSE_UP = 12f
         const val SPEED_RESPONSE_DOWN = 2.2f
         const val BANK_RELIEF = 0.45f // Anteil der Fliehkraft, der in der schrägen Rondell-Bahn übrig bleibt
@@ -501,7 +470,7 @@ class GameWorld(random: Random = Random.Default) {
         const val POWER_HEIGHT = 0.6f
         const val POWER_PICKUP_RADIUS = 1.0f
         const val TILT_PULL = 34f
-        const val TUBE_GRAVITY = 22f
+        const val TUBE_GRAVITY = 26f
         const val FALL_CATCH_DEPTH = 0.5f
         const val BALL_RADIUS = 0.22f
         const val COIN_PICKUP_RADIUS = 0.8f
