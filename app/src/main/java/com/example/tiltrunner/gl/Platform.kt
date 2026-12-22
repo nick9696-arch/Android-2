@@ -8,9 +8,6 @@ interface GameControls {
     /** -1 (links) .. 1 (rechts). */
     fun steer(): Float
 
-    /** -1 .. 1, nur positive Werte beschleunigen. */
-    fun throttle(): Float
-
     /** true, wenn seit dem letzten Aufruf ein Sprung ausgelöst wurde. */
     fun consumeJump(): Boolean
 
@@ -18,7 +15,7 @@ interface GameControls {
     fun calibrate()
 }
 
-/** Speicher für Rekord, Leben und Toneinstellung. */
+/** Speicher für Rekord, Leben und Toneinstellungen. */
 interface ScoreStore {
     val highScore: Int
     fun saveHighScore(score: Int)
@@ -32,4 +29,10 @@ interface ScoreStore {
 
     /** Ton (Musik und Effekte) an oder aus, wird im Hauptmenü eingestellt. */
     val soundOn: Boolean
+
+    /** Lautstärke der Musik, 0..1 (0,5 = normal). */
+    val musicVolume: Float
+
+    /** Lautstärke des Coin-Tons, 0..1 (0,5 = normal). */
+    val coinVolume: Float
 }

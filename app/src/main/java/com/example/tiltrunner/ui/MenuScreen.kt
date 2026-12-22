@@ -4,14 +4,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.example.tiltrunner.data.Settings
+import kotlin.math.roundToInt
 
 private val ArcadeBg = Color(0xFF05060F)
 private val Neon = Color(0xFF1AD9FF)
@@ -42,6 +51,9 @@ fun MenuScreen(onStart: () -> Unit) {
     var highScore by remember { mutableIntStateOf(settings.highScore) }
     var soundOn by remember { mutableStateOf(settings.soundOn) }
 
+    var musicVolume by remember { mutableFloatStateOf(settings.musicVolume) }
+    var coinVolume by remember { mutableFloatStateOf(settings.coinVolume) }
+
     // Rekord aktualisieren, wenn man aus dem Spiel zurückkommt
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -53,7 +65,7 @@ fun MenuScreen(onStart: () -> Unit) {
     }
 
     Column(
-        Modifier.fillMaxSize().background(ArcadeBg).padding(28.dp),
+        Modifier.fillMaxSize().background(ArcadeBg).verticalScroll(rememberScrollState()).padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
     ) {
@@ -85,5 +97,36 @@ fun MenuScreen(onStart: () -> Unit) {
         ) {
             Text(if (soundOn) "TON: AN" else "TON: AUS", fontSize = 16.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
         }
+        VolumeSlider("MUSIK", musicVolume, soundOn) {
+            musicVolume = it
+            settings.musicVolume = it
+        }
+        VolumeSlider("COINS", coinVolume, soundOn) {
+            coinVolume = it
+            settings.coinVolume = it
+        }
+    }
+}
+
+/** Lautstärkeregler 0..100 %; 50 % ist die normale Lautstärke. Bei "TON: AUS" ausgegraut. */
+@Composable
+private fun VolumeSlider(label: String, value: Float, enabled: Boolean, onChange: (Float) -> Unit) {
+    val color = if (enabled) Neon else Dim
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = color, fontSize = 14.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.width(56.dp))
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            enabled = enabled,
+            colors = SliderDefaults.colors(thumbColor = Yellow, activeTrackColor = Pink, inactiveTrackColor = Dim),
+            modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+        )
+        Text(
+            (value * 100).roundToInt().toString() + "%",
+            color = color,
+            fontSize = 14.sp,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.width(44.dp),
+        )
     }
 }

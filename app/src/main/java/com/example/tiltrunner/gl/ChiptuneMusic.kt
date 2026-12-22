@@ -15,7 +15,7 @@ enum class MusicMood { READY, COUNTDOWN, PLAYING, GAME_OVER }
 /**
  * Hintergrundmusik und Soundeffekte im Stil alter Spielautomaten, live erzeugt (keine Audiodateien nötig).
  *
- * Musik: treibender Bass, Arpeggio mit Pulswelle und Schlagzeug, 150 BPM in A-Moll (Am, F, C, G).
+ * Musik: treibender Bass, Arpeggio mit Pulswelle und Schlagzeug, 124 BPM in A-Moll (Am, F, C, G).
  * Je schneller die Kugel, desto dichter der Rhythmus. Vor dem Start ist sie leise und gemächlich und baut
  * sich im Countdown auf, nach dem Absturz wird sie langsamer, tiefer und leiser.
  *
@@ -31,6 +31,12 @@ class ChiptuneMusic {
 
     /** 0..1 während des Countdowns. */
     @Volatile var countdownProgress = 0f
+
+    /** Vom Spieler eingestellt: 1 = normal, 0 = stumm, 2 = doppelt so laut. */
+    @Volatile var musicGain = 1f
+
+    /** Wie musicGain, nur für den Coin-Ton. */
+    @Volatile var coinGain = 1f
 
     @Volatile private var mood = MusicMood.READY
     @Volatile private var running = false
@@ -253,14 +259,14 @@ class ChiptuneMusic {
             music += noise * exp(-t * 90f) * (if (s16 % 2 == 1) 0.04f else 0.02f)
         }
 
-        var out = music * volume
+        var out = music * volume * musicGain
 
         // Im Countdown steigt ein Ton an, der die neue Runde ankündigt
         if (mood == MusicMood.COUNTDOWN) {
             val p = countdownProgress.coerceIn(0f, 1f)
             riserPhase += (180f + 900f * p * p) / SAMPLE_RATE
             riserPhase -= floor(riserPhase)
-            out += sin(2f * PI.toFloat() * riserPhase) * 0.12f * p
+            out += sin(2f * PI.toFloat() * riserPhase) * 0.12f * p * musicGain
         }
 
         out += effects(noise)
@@ -284,7 +290,7 @@ class ChiptuneMusic {
                     val f = (if (first) 987.77f else 1318.51f) * p
                     val env = if (first) 1f else exp(-(age - 0.065f) * 9f)
                     // leise, damit es bei vielen Coins nicht nervt
-                    out += (pulse(f * age, 0.5f) * 0.025f + sin(2f * PI.toFloat() * f * 2f * age) * 0.015f) * env * attack
+                    out += (pulse(f * age, 0.5f) * 0.025f + sin(2f * PI.toFloat() * f * 2f * age) * 0.015f) * env * attack * coinGain
                 }
                 KIND_DEATH.toInt() -> {
                     // Absturz: fallender Ton, dumpfer Schlag und Rauschen

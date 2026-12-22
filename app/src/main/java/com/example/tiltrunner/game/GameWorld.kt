@@ -8,8 +8,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-/** Eingaben pro Frame. steer und throttle liegen jeweils in -1..1. */
-data class GameInput(val steer: Float = 0f, val throttle: Float = 0f, val jump: Boolean = false)
+/** Eingaben pro Frame. steer liegt in -1..1. */
+data class GameInput(val steer: Float = 0f, val jump: Boolean = false)
 
 /**
  * Reine Spiellogik ohne Android- und libGDX-Abhängigkeiten.
@@ -92,6 +92,15 @@ class GameWorld(random: Random = Random.Default) {
      */
     val minSpeed: Float get() = min(MIN_SPEED + MIN_SPEED_STEP * max(0f, s) / MIN_SPEED_EVERY, MAX_SPEED)
 
+    /** Lenkkraft bei voller Neigung. Wächst etwas mit dem Tempo, damit man auch schnell noch rechtzeitig ausweicht. */
+    val steerAccel: Float get() = STEER_ACCEL * (1f + STEER_SPEED_GAIN * max(0f, speed / MIN_SPEED - 1f))
+
+    /**
+     * Tempo, mit dem die Fliehkraft in Kurven rechnet. Es wächst nur zum Teil mit dem echten Tempo: Sonst wären
+     * die Kurven bei hohem Tempo auch mit voller Neigung nicht mehr zu halten.
+     */
+    val curveSpeed: Float get() = MIN_SPEED + (speed - MIN_SPEED) * CURVE_SPEED_SHARE
+
     fun update(dt: Float, input: GameInput) {
         if (gameOver) return
         val d = min(dt, 0.05f) // Aussetzer (z. B. nach Pause) nicht in einen Riesenschritt verwandeln
@@ -106,7 +115,7 @@ class GameWorld(random: Random = Random.Default) {
         invulnTime = max(0f, invulnTime - d)
 
         // Tempo: läuft von selbst gleichmäßig hoch (siehe minSpeed). Boost und Turbo geben kurz mehr, danach geht es
-        // sanft zurück. Die Vorneigung (input.throttle) spielt keine Rolle mehr.
+        // sanft zurück.
         time += d
         val target = when {
             lockedSpeed > 0f -> lockedSpeed
@@ -136,9 +145,9 @@ class GameWorld(random: Random = Random.Default) {
         // Ein Spursprung (Abzweigung, Seitenbahn) fliegt auf fester Bahn genau zur Zielspur, ohne Lenken.
         val inTunnel = track.zoneAt(s, ZoneKind.TUNNEL) != null
         if (!(hopping && !grounded)) {
-            var a = input.steer.coerceIn(-1f, 1f) * STEER_ACCEL - vu * LATERAL_DAMPING
+            var a = input.steer.coerceIn(-1f, 1f) * steerAccel - vu * LATERAL_DAMPING
             // Im Turbo hält die Kugel in Kurven deutlich besser
-            a -= f.curvature * speed * speed * (if (inRondell) BANK_RELIEF else 1f) * (if (turboTime > 0f) TURBO_GRIP else 1f)
+            a -= f.curvature * curveSpeed * curveSpeed * (if (inRondell || abs(f.bank) > BANKED_FROM) BANK_RELIEF else 1f) * (if (turboTime > 0f) TURBO_GRIP else 1f)
             // Kippbahn zieht zur tieferen Seite
             if (grounded) a += track.tiltSlopeAt(s, time) * TILT_PULL
             // In der Röhre zieht die Schwerkraft von der Wand zurück nach unten
@@ -270,6 +279,11 @@ class GameWorld(random: Random = Random.Default) {
         fallFrom = Float.NaN
         jumpBuffer = 0f
         speed = minSpeed
+        // Laufende Boni enden mit dem Absturz (der Schild bleibt, er wurde nicht verbraucht)
+        magnetTime = 0f
+        turboTime = 0f
+        doubleTime = 0f
+        boostTime = 0f
         coinCount = 0 // nach jedem Absturz fängt der Coin-Zähler von vorn an
         gameOver = false
         crashed = false
@@ -398,8 +412,9 @@ class GameWorld(random: Random = Random.Default) {
             val dh = if (c.attracted) 0f else dy
             if (ds * ds + du * du + dh * dh < COIN_PICKUP_RADIUS * COIN_PICKUP_RADIUS) {
                 c.taken = true
-                coinCount++
-                points += COIN_POINTS * (if (doubleTime > 0f) 2 else 1)
+                val worth = if (doubleTime > 0f) 2 else 1
+                coinCount += worth
+                points += COIN_POINTS * worth
             }
         }
     }
@@ -446,8 +461,11 @@ class GameWorld(random: Random = Random.Default) {
         const val MIN_SPEED_EVERY = 5000f // ... alle so viele Meter
         const val SPEED_RESPONSE_UP = 12f
         const val SPEED_RESPONSE_DOWN = 2.2f
+        const val BANKED_FROM = 0.1f // ab dieser Schräglage zählt die Bahn als geneigt
         const val BANK_RELIEF = 0.45f // Anteil der Fliehkraft, der in der schrägen Rondell-Bahn übrig bleibt
-        const val STEER_ACCEL = 40f
+        const val STEER_ACCEL = 46f
+        const val STEER_SPEED_GAIN = 0.35f
+        const val CURVE_SPEED_SHARE = 0.25f
         const val LATERAL_DAMPING = 7f
         const val SIDE_HOP_HEIGHT = 1.9f
         const val HOP_EDGE_MARGIN = 0.9f

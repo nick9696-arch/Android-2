@@ -10,7 +10,6 @@ import android.view.WindowManager
 import com.example.tiltrunner.gl.GameControls
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.atan2
-import kotlin.math.pow
 import kotlin.math.sqrt
 
 /**
@@ -43,18 +42,11 @@ class MotionInput(context: Context) : SensorEventListener, GameControls {
     // Neigung relativ zur kalibrierten Haltung (0 = Haltung beim Start). Funktioniert in jeder Lage,
     // z. B. auch im Liegen mit dem Handy schräg über dem Kopf.
     @Volatile private var roll = 0f
-    @Volatile private var pitch = 0f
-
-    // Grundlinie fürs Gas: folgt einer aufrechteren Haltung schnell, einer nach vorn gekippten nur sehr langsam.
-    // So bleibt das Gas angenehm, wenn man sich nach dem Start anders hinsetzt oder das Handy anders hält.
-    @Volatile private var pitchBase = 0f
 
     // Bezugssystem aus der Kalibrierung, in Gerätekoordinaten:
-    // up = Richtung "oben" in neutraler Haltung, right = Geräte-x-Achse waagerecht gemacht,
-    // forward = right x up (bei aufrechtem Handy: Oberkante vom Körper weg).
+    // up = Richtung "oben" in neutraler Haltung, right = Geräte-x-Achse waagerecht gemacht.
     private var upX = 0f; private var upY = 1f; private var upZ = 0f
     private var rightX = 1f; private var rightY = 0f; private var rightZ = 0f
-    private var fwdX = 0f; private var fwdY = 0f; private var fwdZ = 1f
 
     private val jumpFlag = AtomicBoolean(false)
     private val calibrateRequested = AtomicBoolean(false)
@@ -87,13 +79,11 @@ class MotionInput(context: Context) : SensorEventListener, GameControls {
     fun stop() = sensorManager.unregisterListener(this)
 
     /**
-     * Aktuelle Handyhaltung als "neutral" (geradeaus, Grundtempo) merken. Wird vom Spiel-Thread aufgerufen;
+     * Aktuelle Handyhaltung als "neutral" (geradeaus) merken. Wird vom Spiel-Thread aufgerufen;
      * die eigentliche Rechnung passiert beim nächsten Sensorwert im Sensor-Thread, damit sich beide nicht stören.
      */
     override fun calibrate() {
         roll = 0f
-        pitch = 0f
-        pitchBase = 0f
         jumpFlag.set(false)
         calibrateRequested.set(true)
     }
@@ -112,26 +102,13 @@ class MotionInput(context: Context) : SensorEventListener, GameControls {
             if (rn > 0.1f) { // sonst läge das Handy auf der Seite (Quermodus), das ist nicht vorgesehen
                 rx /= rn; ry /= rn; rz /= rn
                 rightX = rx; rightY = ry; rightZ = rz
-                // forward = right x up
-                fwdX = ry * upZ - rz * upY
-                fwdY = rz * upX - rx * upZ
-                fwdZ = rx * upY - ry * upX
             }
         }
         roll = 0f
-        pitch = 0f
-        pitchBase = 0f
     }
 
     /** -1 (links) .. 1 (rechts). */
     override fun steer(): Float = scaled(roll, deadzone = DEADZONE, full = STEER_FULL)
-
-    /** -1 (zurück, langsamer) .. 1 (nach vorn, schneller). */
-    override fun throttle(): Float {
-        val v = scaled(pitch - pitchBase, deadzone = THROTTLE_DEADZONE, full = THROTTLE_FULL)
-        // Gekrümmte Kennlinie: schon eine kleine Neigung bringt spürbar mehr Tempo
-        return if (v > 0f) v.pow(0.7f) else v
-    }
 
     /** true, wenn seit dem letzten Aufruf ein Ruck erkannt wurde. */
     override fun consumeJump(): Boolean = jumpFlag.getAndSet(false)
@@ -166,18 +143,11 @@ class MotionInput(context: Context) : SensorEventListener, GameControls {
         val norm = sqrt(gx * gx + gy * gy + gz * gz)
         if (norm < 1f) return
         // Die Sensoren messen die Gegenkraft zur Schwerkraft (Vektor zeigt nach oben). Zerlegt in das
-        // Bezugssystem der Kalibrierung: cr = nach rechts, cf = nach vorn, cu = nach oben.
+        // Bezugssystem der Kalibrierung: cr = nach rechts, cu = nach oben.
         // Ist die linke Seite tiefer, zeigt "rechts" nach oben und cr wird positiv: Minus = links.
         val cr = (gx * rightX + gy * rightY + gz * rightZ) / norm
-        val cf = (gx * fwdX + gy * fwdY + gz * fwdZ) / norm
         val cu = (gx * upX + gy * upY + gz * upZ) / norm
         roll = -atan2(cr, cu)
-        // Vorneigung unabhängig von der Seitenneigung messen: Beim kräftigen Lenken (Kippbahn, Kurven) würde sonst
-        // auch der Vorwärtswinkel wachsen und ungewollt Gas geben.
-        pitch = atan2(cf, sqrt(cu * cu + cr * cr))
-        // Aufrechter gehalten als bisher: die Grundlinie zieht schnell mit. Weiter nach vorn gekippt: bleibt die Neigung
-        // eine Weile als Gas erhalten und verfällt dann langsam, damit sich keine Dauer-Vollgas-Haltung einschleicht.
-        pitchBase += (pitch - pitchBase) * (if (pitch < pitchBase) BASE_FOLLOW_DOWN else BASE_FOLLOW_UP)
     }
 
     private fun detectJerk(lx: Float, ly: Float, lz: Float, timestampNs: Long) {
@@ -200,13 +170,9 @@ class MotionInput(context: Context) : SensorEventListener, GameControls {
 
     private companion object {
         const val SMOOTH = 0.3f
-        const val BASE_FOLLOW_DOWN = 0.06f // pro Sensorwert, ca. 0,3 s bis zur neuen Haltung
-        const val BASE_FOLLOW_UP = 0.0012f // ca. 15 Sekunden
         const val FALLBACK_LOWPASS = 0.9f
         const val JUMP_COOLDOWN_NS = 350_000_000L
         val DEADZONE = Math.toRadians(2.0).toFloat()
         val STEER_FULL = Math.toRadians(18.0).toFloat()
-        val THROTTLE_DEADZONE = Math.toRadians(2.0).toFloat()
-        val THROTTLE_FULL = Math.toRadians(9.0).toFloat()
     }
 }

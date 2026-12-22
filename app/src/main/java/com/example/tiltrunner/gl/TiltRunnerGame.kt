@@ -137,7 +137,9 @@ class TiltRunnerGame(
         camera.far = 200f
         gfx = ImmediateModeRenderer20(MAX_VERTICES, false, true, 0)
         highScore = settings.highScore
-        // Ton lässt sich im Hauptmenü abschalten
+        // Ton und Lautstärken werden im Hauptmenü eingestellt (Schieberegler 0..1, die Mitte ist normal)
+        music.musicGain = settings.musicVolume * 2f
+        music.coinGain = settings.coinVolume * 2f
         if (settings.soundOn) music.start()
         resize(Gdx.graphics.width, Gdx.graphics.height)
     }
@@ -154,6 +156,8 @@ class TiltRunnerGame(
 
     override fun pause() {
         music.pause()
+        // Wer das laufende Spiel verlässt (Zurück-Taste, App beenden), soll den Rekord nicht verlieren
+        if (phase == Phase.PLAYING || phase == Phase.PAUSED || phase == Phase.RESUME) settings.saveHighScore(world.score)
         // Beim Wegwechseln pausieren: läuft ein Spiel, geht es danach an derselben Stelle weiter
         if (phase == Phase.PLAYING || (phase == Phase.RESUME && !world.gameOver)) {
             setPhase(Phase.PAUSED)
@@ -231,16 +235,16 @@ class TiltRunnerGame(
                     return
                 }
                 // Ein Tipp auf den Bildschirm springt ebenfalls (zusätzlich zum Ruck)
-                world.update(dt, GameInput(motion.steer(), motion.throttle(), motion.consumeJump() || touched))
+                world.update(dt, GameInput(motion.steer(), motion.consumeJump() || touched))
                 pushHistory()
                 // Münzton, bei schnell hintereinander eingesammelten Coins immer höher
-                while (lastCoinCount < world.coinCount) {
-                    lastCoinCount++
+                if (world.coinCount > lastCoinCount) {
+                    // Alle 1000 Coins (seit dem letzten Absturz) gibt es ein Leben. Mit Coins x2 zählt ein Coin doppelt.
+                    repeat(world.coinCount / COINS_PER_LIFE - lastCoinCount / COINS_PER_LIFE) { gainLife() }
+                    lastCoinCount = world.coinCount
                     coinCombo = if (animTime - lastCoinTime < 1.0f) min(coinCombo + 1, 7) else 0
                     lastCoinTime = animTime
                     music.playCoin(coinCombo)
-                    // Alle 1000 Coins (seit dem letzten Absturz) gibt es ein Leben
-                    if (lastCoinCount % COINS_PER_LIFE == 0) gainLife()
                 }
                 if (world.livesFound > lastLivesFound) { lastLivesFound = world.livesFound; gainLife() }
                 if (world.powerUpsCollected > lastPowerCount) { lastPowerCount = world.powerUpsCollected; music.playPower() }

@@ -1,5 +1,6 @@
 package com.example.tiltrunner.game
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,12 +29,11 @@ class GameWorldTest {
      * Einfacher Autopilot: hält die Spur (inklusive Ausgleich der Fliehkraft), weicht Teil-Lücken aus
      * und springt vor jeder durchgehenden Lücke.
      */
-    private fun pilot(w: GameWorld, jumping: Boolean = true, throttle: Float = -1f): GameInput {
+    private fun pilot(w: GameWorld, jumping: Boolean = true): GameInput {
         w.track.frame(w.s, frame)
-        val centrifugal = frame.curvature * w.speed * w.speed * (if (frame.banked) GameWorld.BANK_RELIEF else 1f) *
+        val centrifugal = frame.curvature * w.curveSpeed * w.curveSpeed * (if (frame.banked || kotlin.math.abs(frame.bank) > GameWorld.BANKED_FROM) GameWorld.BANK_RELIEF else 1f) *
             (if (w.turboTime > 0f) GameWorld.TURBO_GRIP else 1f) -
             (if (w.grounded) w.track.tiltSlopeAt(w.s, w.time) * GameWorld.TILT_PULL else 0f)
-        val throttleNow = throttle
 
         // Zielspur: in Abzweigungen die weiterführende Spur, auf einer unteren Diagonalbahn deren Mitte, sonst die Mitte
         var target = w.track.targetU(w.s + 4f)
@@ -102,11 +102,11 @@ class GameWorldTest {
             if (reachMin < reachMax) target = target.coerceIn(reachMin, reachMax)
         }
 
-        val steer = ((centrifugal + 20f * (target - w.u)) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
+        val steer = ((centrifugal + 20f * (target - w.u)) / w.steerAccel).coerceIn(-1f, 1f)
         val level = if (w.track.isOnLower(w.s, w.groundLevel)) w.track.lowGaps else w.track.gaps
         val next = level.filter { it.full && it.s1 > w.s }.minByOrNull { it.s0 }
         val jump = jumping && ((next != null && next.s0 - w.s in 0f..2.5f) || barAhead)
-        return GameInput(steer = steer, throttle = throttleNow, jump = jump)
+        return GameInput(steer = steer, jump = jump)
     }
 
     private fun run(w: GameWorld, seconds: Float, input: (GameWorld) -> GameInput) {
@@ -251,9 +251,9 @@ class GameWorldTest {
             if (w.gameOver) continue
             while (w.s < block.s + 2f && !w.gameOver) {
                 w.track.frame(w.s, frame)
-                val centrifugal = frame.curvature * w.speed * w.speed * (if (frame.banked) GameWorld.BANK_RELIEF else 1f)
-                val steer = ((centrifugal + (block.u - w.u) * 12f) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
-                w.update(1f / 60f, GameInput(throttle = -1f, steer = steer))
+                val centrifugal = frame.curvature * w.curveSpeed * w.curveSpeed * (if (frame.banked || kotlin.math.abs(frame.bank) > GameWorld.BANKED_FROM) GameWorld.BANK_RELIEF else 1f)
+                val steer = ((centrifugal + (block.u - w.u) * 12f) / w.steerAccel).coerceIn(-1f, 1f)
+                w.update(1f / 60f, GameInput(steer = steer))
             }
             assertTrue("Seed $seed: Block nicht getroffen (s=${w.s}, u=${w.u}, block u=${block.u})", w.gameOver && w.crashed)
             tested++
@@ -267,15 +267,15 @@ class GameWorldTest {
         // Kurz vor der ersten durchgehenden Lücke springen, im Sprung Neigung nach hinten (bremsen)
         w.track.ensure(1500f)
         val gap = w.track.gaps.first { it.full }
-        while (gap.s0 - w.s > 2f) w.update(1f / 60f, pilot(w, jumping = false, throttle = 1f))
-        w.update(1f / 60f, GameInput(throttle = 1f, jump = true))
+        while (gap.s0 - w.s > 2f) w.update(1f / 60f, pilot(w, jumping = false))
+        w.update(1f / 60f, GameInput(jump = true))
         val jumpSpeed = w.speed
-        repeat(10) { w.update(1f / 60f, GameInput(throttle = -1f)) }
+        repeat(10) { w.update(1f / 60f, GameInput()) }
         assertTrue("Tempo im Sprung geändert: ${w.speed} statt $jumpSpeed", kotlin.math.abs(w.speed - jumpSpeed) < 0.01f)
         // Nach der Landung geht es wieder
-        while (!w.grounded && !w.gameOver) w.update(1f / 60f, GameInput(throttle = -1f))
+        while (!w.grounded && !w.gameOver) w.update(1f / 60f, GameInput())
         assertFalse(w.gameOver)
-        repeat(120) { w.update(1f / 60f, pilot(w, throttle = -1f)) }
+        repeat(120) { w.update(1f / 60f, pilot(w)) }
         assertTrue(kotlin.math.abs(w.speed - w.minSpeed) < 0.1f)
     }
 
@@ -291,7 +291,7 @@ class GameWorldTest {
         // Voller Speed ohne Gegenlenken: spätestens in der ersten Kurve oder Lücke ist Schluss
         for (seed in 1..6) {
             val w = GameWorld(Random(seed))
-            run(w, 90f) { GameInput(throttle = 1f, jump = false) }
+            run(w, 90f) { GameInput(jump = false) }
             assertTrue("Seed $seed hat überlebt", w.gameOver)
         }
     }
@@ -369,9 +369,9 @@ class GameWorldTest {
             var time = 0f
             while (w.s < coin.s + 4f && !w.gameOver && time < 60f) {
                 w.track.frame(w.s, frame)
-                val centrifugal = frame.curvature * w.speed * w.speed * (if (frame.banked) GameWorld.BANK_RELIEF else 1f)
-                val steer = ((centrifugal + (coin.u - w.u) * 20f) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)
-                w.update(1f / 60f, GameInput(steer = steer, throttle = -1f)); time += 1f / 60f
+                val centrifugal = frame.curvature * w.curveSpeed * w.curveSpeed * (if (frame.banked || kotlin.math.abs(frame.bank) > GameWorld.BANKED_FROM) GameWorld.BANK_RELIEF else 1f)
+                val steer = ((centrifugal + (coin.u - w.u) * 20f) / w.steerAccel).coerceIn(-1f, 1f)
+                w.update(1f / 60f, GameInput(steer = steer)); time += 1f / 60f
             }
             assertTrue("Seed $seed: Coin nicht eingesammelt", coin.taken && w.coinCount > 0)
             tested++
@@ -386,7 +386,7 @@ class GameWorldTest {
         val gap = w.track.gaps.first { it.full }
         // Ein Tipp, kurz bevor die Lücke in Reichweite kommt
         while (gap.s0 - w.s > GameWorld.JUMP_ALLOW_RANGE + 1f) w.update(1f / 60f, pilot(w, jumping = false))
-        w.update(1f / 60f, GameInput(throttle = -1f, jump = true))
+        w.update(1f / 60f, GameInput(jump = true))
         assertTrue(w.y <= w.groundLevel)
         var jumped = false
         repeat(40) {
@@ -420,15 +420,6 @@ class GameWorldTest {
     }
 
     @Test
-    fun tiltingForwardOrBackDoesNotChangeTheSpeed() {
-        val base = GameWorld(Random(1)).also { run(it, 3f) { _ -> GameInput(throttle = 0f) } }
-        val back = GameWorld(Random(1)).also { run(it, 3f) { _ -> GameInput(throttle = -1f) } }
-        val fwd = GameWorld(Random(1)).also { run(it, 3f) { _ -> GameInput(throttle = 1f) } }
-        assertTrue(kotlin.math.abs(base.speed - base.minSpeed) < 0.1f)
-        assertTrue(back.speed == base.speed && fwd.speed == base.speed)
-    }
-
-    @Test
     fun fastBallStillFallsIntoGaps() {
         var tested = 0
         for (seed in 1..10) {
@@ -439,7 +430,7 @@ class GameWorldTest {
             // Mit Höchsttempo ohne zu springen auf die Lücke zufahren
             var time = 0f
             while (w.s < gap.s1 + 2f && !w.gameOver && time < 200f) {
-                w.update(1f / 60f, pilot(w, jumping = false, throttle = 1f)); time += 1f / 60f
+                w.update(1f / 60f, pilot(w, jumping = false)); time += 1f / 60f
             }
             if (w.gameOver && w.s < gap.s0 - 2f) continue // schon vorher an etwas anderem gescheitert
             assertTrue("Seed $seed: Kugel ist bei Tempo ${w.speed} über die Lücke gekommen",
@@ -465,7 +456,7 @@ class GameWorldTest {
             if (w.gameOver) continue
             // Im Rondell nicht mehr lenken: die Fliehkraft trägt die Kugel hinaus
             time = 0f
-            while (time < 10f && !w.gameOver) { w.update(1f / 60f, GameInput(throttle = -1f)); time += 1f / 60f }
+            while (time < 10f && !w.gameOver) { w.update(1f / 60f, GameInput()); time += 1f / 60f }
             assertTrue("Seed $seed: Kugel blieb ohne Lenken im Rondell", w.gameOver)
             tested++
         }
@@ -490,17 +481,17 @@ class GameWorldTest {
             // Auf die falsche Spur lenken und dort bleiben
             while (w.s < fork.s0 + 95f && !w.gameOver) {
                 w.track.frame(w.s, frame)
-                val cent = frame.curvature * w.speed * w.speed
-                w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent + 20f * (wrong - w.u)) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+                val cent = frame.curvature * w.curveSpeed * w.curveSpeed
+                w.update(1f / 60f, GameInput(steer = ((cent + 20f * (wrong - w.u)) / w.steerAccel).coerceIn(-1f, 1f)))
             }
             if (w.gameOver) continue
             assertTrue("Seed $seed: nicht auf der falschen Spur (u=${w.u})", kotlin.math.abs(w.u - wrong) < 0.6f)
             // Seitensprung Richtung richtige Spur: beim Absprung kippen, kurz halten, dann normal weiter
             val dir = if (fork.survivorU > w.u) 1f else -1f
-            w.update(1f / 60f, GameInput(throttle = -1f, steer = dir, jump = true))
+            w.update(1f / 60f, GameInput(steer = dir, jump = true))
             assertFalse("Seed $seed: Sprung in der Abzweigung nicht möglich", w.grounded)
-            repeat(10) { w.update(1f / 60f, GameInput(throttle = -1f, steer = dir)) }
-            while (!w.grounded && !w.gameOver) w.update(1f / 60f, GameInput(throttle = -1f))
+            repeat(10) { w.update(1f / 60f, GameInput(steer = dir)) }
+            while (!w.grounded && !w.gameOver) w.update(1f / 60f, GameInput())
             time = 0f
             while (w.s < fork.s1 + 20f && !w.gameOver && time < 60f) {
                 w.update(1f / 60f, pilot(w)); time += 1f / 60f
@@ -536,7 +527,7 @@ class GameWorldTest {
         while (time < 3f && !w.gameOver && !(w.grounded && t.isOnLower(w.s, w.groundLevel))) {
             val target = side * deck.spreadAt(w.s)
             val steer = if (w.grounded && w.y > w.groundLevel - 0.05f) side.toFloat() else ((target - w.u) * 3f).coerceIn(-1f, 1f)
-            w.update(1f / 60f, GameInput(throttle = -1f, steer = steer)); time += 1f / 60f
+            w.update(1f / 60f, GameInput(steer = steer)); time += 1f / 60f
         }
         return !w.gameOver
     }
@@ -610,14 +601,14 @@ class GameWorldTest {
             // Über den Rand zur Seitenbahn rollen
             time = 0f
             while (time < 3f && !w.gameOver && !(w.grounded && t.isOnSideLane(w.s, w.groundLevel))) {
-                w.update(1f / 60f, GameInput(throttle = -1f, steer = lane.side.toFloat())); time += 1f / 60f
+                w.update(1f / 60f, GameInput(steer = lane.side.toFloat())); time += 1f / 60f
             }
             if (w.gameOver || !t.isOnSideLane(w.s, w.groundLevel) || w.s > lane.s1 - 20f) continue
             // Ohne zu kippen springen: der Spursprung bringt die Kugel zurück auf die Hauptbahn
-            w.update(1f / 60f, GameInput(throttle = -1f, jump = true))
+            w.update(1f / 60f, GameInput(jump = true))
             assertFalse("Seed $seed: Sprung auf der Seitenbahn nicht möglich", w.grounded)
             time = 0f
-            while (!w.grounded && !w.gameOver && time < 3f) { w.update(1f / 60f, GameInput(throttle = -1f)); time += 1f / 60f }
+            while (!w.grounded && !w.gameOver && time < 3f) { w.update(1f / 60f, GameInput()); time += 1f / 60f }
             assertFalse("Seed $seed: beim Zurückspringen gestorben", w.gameOver)
             assertTrue("Seed $seed: nicht auf der Hauptbahn gelandet (y=${w.y}, u=${w.u})",
                 kotlin.math.abs(w.groundLevel - t.mainOffsetAt(w.s)) < 0.05f && kotlin.math.abs(w.u) <= 1.6f)
@@ -705,8 +696,8 @@ class GameWorldTest {
             w.activatePower(PowerKind.SHIELD)
             while (w.s < block.s + 2f && !w.gameOver) {
                 w.track.frame(w.s, frame)
-                val cent = frame.curvature * w.speed * w.speed
-                w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent + (block.u - w.u) * 20f) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+                val cent = frame.curvature * w.curveSpeed * w.curveSpeed
+                w.update(1f / 60f, GameInput(steer = ((cent + (block.u - w.u) * 20f) / w.steerAccel).coerceIn(-1f, 1f)))
             }
             assertFalse("Seed $seed: trotz Schild gestorben", w.gameOver)
             assertTrue("Seed $seed: Schild nicht verbraucht", !w.hasShield && block.smashed && w.shieldBreaks == 1)
@@ -737,8 +728,8 @@ class GameWorldTest {
             val side = if (coin.u > 0f) -1.2f else 1.2f
             while (w.s < coin.s + 3f && !w.gameOver) {
                 w.track.frame(w.s, frame)
-                val cent = frame.curvature * w.speed * w.speed
-                w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent + (side - w.u) * 20f) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+                val cent = frame.curvature * w.curveSpeed * w.curveSpeed
+                w.update(1f / 60f, GameInput(steer = ((cent + (side - w.u) * 20f) / w.steerAccel).coerceIn(-1f, 1f)))
             }
             if (w.gameOver) continue
             assertTrue("Seed $seed: Magnet hat den Coin nicht geholt (Abstand ${coin.u - side})", coin.taken)
@@ -759,7 +750,7 @@ class GameWorldTest {
         driveTo(w, coin.s - 20f)
         // genau auf den Coin zielen
         while (w.s < coin.s + 2f && !w.gameOver) {
-            w.update(1f / 60f, GameInput(throttle = -1f, steer = ((coin.u - w.u) * 20f / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+            w.update(1f / 60f, GameInput(steer = ((coin.u - w.u) * 20f / w.steerAccel).coerceIn(-1f, 1f)))
         }
         assertTrue(coin.taken)
         assertTrue(w.points - before > GameWorld.COIN_POINTS * 2 - 1)
@@ -774,7 +765,7 @@ class GameWorldTest {
             val since = HashMap<Coin, Float>()
             while (t < 40f && !w.gameOver) {
                 if (w.magnetTime <= 0f) w.activatePower(PowerKind.MAGNET)
-                w.update(1f / 60f, pilot(w, throttle = if (seed % 2 == 0) 1f else -1f)); t += 1f / 60f
+                w.update(1f / 60f, pilot(w)); t += 1f / 60f
                 for (c in w.track.coins) if (c.attracted && !c.taken) {
                     val t0 = since.getOrPut(c) { t }
                     assertTrue("Seed $seed: Coin hängt seit ${t - t0} s hinter der Kugel (ds=${c.s - w.s})", t - t0 < 0.6f)
@@ -798,7 +789,7 @@ class GameWorldTest {
         var t = 0f
         while (t < 30f && !v.gameOver) {
             if (v.turboTime <= 0f) v.activatePower(PowerKind.TURBO)
-            v.update(1f / 60f, pilot(v, throttle = 1f)); t += 1f / 60f
+            v.update(1f / 60f, pilot(v)); t += 1f / 60f
             assertTrue("zu schnell: ${v.speed * 3.6f}", v.speed * 3.6f <= 180.01f)
         }
     }
@@ -821,13 +812,13 @@ class GameWorldTest {
         // Voll nach rechts lenken: man fährt die Wand hoch, fällt aber nicht hinaus
         var maxU = 0f
         while (w.s < z.s0 + 45f && !w.gameOver && maxU < 3f) {
-            w.update(1f / 60f, GameInput(throttle = -1f, steer = 1f))
+            w.update(1f / 60f, GameInput(steer = 1f))
             maxU = maxOf(maxU, w.u)
         }
         assertFalse(w.gameOver)
         assertTrue("Kugel sollte die Wand hinauffahren (u=$maxU)", maxU > 2.5f)
         // loslassen: die Schwerkraft holt sie zurück
-        while (w.s < z.s1 - 5f && !w.gameOver) w.update(1f / 60f, GameInput(throttle = -1f))
+        while (w.s < z.s1 - 5f && !w.gameOver) w.update(1f / 60f, GameInput())
         assertTrue("Kugel sollte zurück zur Mitte rollen (u=${w.u})", kotlin.math.abs(w.u) < 1.5f)
         assertTrue(driveTo(w, z.s1 + 20f))
     }
@@ -870,7 +861,7 @@ class GameWorldTest {
             var time = 0f
             while (!lazy.gameOver && lazy.s < z.s1 + 200f && time < 30f) {
                 val p = pilot(lazy)
-                val inp = if (lazy.s > z.s0 - 3f) GameInput(steer = 0f, throttle = -1f) else p
+                val inp = if (lazy.s > z.s0 - 3f) GameInput(steer = 0f) else p
                 lazy.update(1f / 60f, inp); time += 1f / 60f
             }
             assertTrue("Seed $seed: ohne Lenken trotzdem gelandet", lazy.gameOver)
@@ -888,8 +879,8 @@ class GameWorldTest {
         val before = w.boostsTaken
         while (w.s < z.s1 + 1f && !w.gameOver) {
             w.track.frame(w.s, frame)
-            val cent = frame.curvature * w.speed * w.speed
-            w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent - 20f * w.u) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+            val cent = frame.curvature * w.curveSpeed * w.curveSpeed
+            w.update(1f / 60f, GameInput(steer = ((cent - 20f * w.u) / w.steerAccel).coerceIn(-1f, 1f)))
         }
         assertTrue(w.boostsTaken == before + 1)
         assertTrue("Kein Tempostoß: ${w.speed}", w.speed >= GameWorld.BOOST_SPEED - 0.5f)
@@ -897,8 +888,8 @@ class GameWorldTest {
         var t = 0f
         while (t < 2f && !w.gameOver) {
             w.track.frame(w.s, frame)
-            val cent = frame.curvature * w.speed * w.speed
-            w.update(1f / 60f, GameInput(throttle = -1f, steer = ((cent - 20f * w.u) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+            val cent = frame.curvature * w.curveSpeed * w.curveSpeed
+            w.update(1f / 60f, GameInput(steer = ((cent - 20f * w.u) / w.steerAccel).coerceIn(-1f, 1f)))
             t += 1f / 60f
         }
         assertTrue("Boost zu kurz: ${w.speed * 3.6f} km/h", w.speed * 3.6f > 150f)
@@ -920,9 +911,9 @@ class GameWorldTest {
             val start = w.s
             while (w.s < start + 30f && !w.gameOver) {
                 w.track.frame(w.s, frame)
-                val cent = frame.curvature * w.speed * w.speed
+                val cent = frame.curvature * w.curveSpeed * w.curveSpeed
                 val du = w.track.targetU(w.s) - w.u
-                w.update(1f / 60f, GameInput(steer = ((cent + 20f * du - 6f * w.vu) / GameWorld.STEER_ACCEL).coerceIn(-1f, 1f)))
+                w.update(1f / 60f, GameInput(steer = ((cent + 20f * du - 6f * w.vu) / w.steerAccel).coerceIn(-1f, 1f)))
             }
             assertTrue("nach dem Weiterspielen sofort tot (seed $seed)", !w.gameOver)
             assertTrue(w.revives == 1)
@@ -936,7 +927,7 @@ class GameWorldTest {
         // ohne Lenken treibt die Kugel ab
         var maxDrift = 0f
         while (w.s < z.s0 + 50f && !w.gameOver) {
-            w.update(1f / 60f, GameInput(throttle = -1f))
+            w.update(1f / 60f, GameInput())
             maxDrift = maxOf(maxDrift, kotlin.math.abs(w.u))
         }
         assertTrue("Kippbahn zieht nicht (max u=$maxDrift)", maxDrift > 0.8f)
@@ -955,5 +946,46 @@ class GameWorldTest {
             }
         }
         assertTrue("Kein Rondell in 1500 m", banked > 0)
+    }
+
+    @Test
+    fun coinsDoubleBonusAlsoCountsTheCoinsTwice() {
+        fun collect(double: Boolean): Int {
+            val w = GameWorld(Random(1))
+            if (double) w.activatePower(PowerKind.DOUBLE)
+            w.track.coins.clear()
+            w.track.coins += Coin(w.s + 1f, 0f, 0, 0.2f)
+            repeat(20) { w.update(1f / 60f, GameInput()) }
+            return w.coinCount
+        }
+        assertEquals(1, collect(false))
+        assertEquals(2, collect(true))
+    }
+
+    @Test
+    fun timedBonusesEndAfterACrash() {
+        val w = GameWorld(Random(1))
+        listOf(PowerKind.MAGNET, PowerKind.TURBO, PowerKind.DOUBLE).forEach { w.activatePower(it) }
+        w.revive()
+        assertEquals(0f, w.magnetTime, 0f)
+        assertEquals(0f, w.turboTime, 0f)
+        assertEquals(0f, w.doubleTime, 0f)
+        w.update(1f / 60f, GameInput())
+        assertEquals(w.minSpeed, w.speed, 0.01f)
+    }
+
+    @Test
+    fun curvesCanStillBeHeldAtTopSpeed() {
+        val top = GameWorld.MIN_SPEED + (GameWorld.MAX_SPEED - GameWorld.MIN_SPEED) * GameWorld.CURVE_SPEED_SHARE
+        val steer = GameWorld.STEER_ACCEL * (1f + GameWorld.STEER_SPEED_GAIN * (GameWorld.MAX_SPEED / GameWorld.MIN_SPEED - 1f))
+        for (seed in 0 until 20) {
+            val t = Track(Random(seed))
+            t.ensure(20000f)
+            for (i in 0 until t.indexOf(20000f)) {
+                val sm = t.sampleAtIndex(i)
+                val pull = kotlin.math.abs(sm.curvature) * top * top * (if (sm.banked || kotlin.math.abs(sm.bank) > GameWorld.BANKED_FROM) GameWorld.BANK_RELIEF else 1f)
+                assertTrue("seed $seed bei ${sm.s} m: $pull", pull < steer * 0.85f)
+            }
+        }
     }
 }
